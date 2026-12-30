@@ -20,8 +20,8 @@ const fx = (() => {
   let t0 = 0;
   let revealed = false;
 
-  function resize() {
-    W = window.innerWidth; H = window.innerHeight;
+  function setSize(w, h) {
+    W = Math.max(1, Math.round(w)); H = Math.max(1, Math.round(h));
     dpr = window.devicePixelRatio || 1;
     canvas.width = Math.max(1, Math.round(W * dpr));
     canvas.height = Math.max(1, Math.round(H * dpr));
@@ -54,9 +54,9 @@ const fx = (() => {
     return Math.round(Math.max(380, Math.min(900, r.w * r.h / 60)));
   }
 
-  function intro(pr) {
+  function intro(pr, scr) {
     cancelAnimationFrame(raf);
-    resize();
+    setSize(scr ? scr.w : window.innerWidth, scr ? scr.h : window.innerHeight);
     const n = count(pr);
     parts = [];
     for (let i = 0; i < n; i++) {
@@ -78,9 +78,9 @@ const fx = (() => {
     loop();
   }
 
-  function outro(pr) {
+  function outro(pr, scr) {
     cancelAnimationFrame(raf);
-    resize();
+    setSize(scr ? scr.w : window.innerWidth, scr ? scr.h : window.innerHeight);
     const n = count(pr);
     const cx = pr.x + pr.w / 2, cy = pr.y + pr.h / 2;
     parts = [];
@@ -149,7 +149,7 @@ const fx = (() => {
     raf = requestAnimationFrame(loop);
   }
 
-  return { intro, outro, resize };
+  return { intro, outro, setSize };
 })();
 
 const ANIM_CACHE = new Map();
@@ -359,13 +359,15 @@ ipcRenderer.on('fx-intro', (e, ctx) => {
   resetPanelState();
   placePanelDom(ctx.panel);
   window.__fxDone = () => { ipcRenderer.send('fx-intro-done'); };
-  fx.intro(ctx.panel);
+  fx.intro(ctx.panel, ctx.screen);
 });
 
 ipcRenderer.on('fx-intro-end', () => {
   resetPanelDom();
+  panel.style.opacity = '1';
   lastSentHeight = 0;
   autoSize();
+  if ($('autoMic').checked && !listening) startListening();
 });
 
 ipcRenderer.on('fx-outro', (e, ctx) => {
@@ -373,7 +375,7 @@ ipcRenderer.on('fx-outro', (e, ctx) => {
   placePanelDom(ctx.panel);
   panel.style.opacity = '0';
   window.__fxDone = () => { ipcRenderer.send('fx-outro-done'); };
-  fx.outro(ctx.panel);
+  fx.outro(ctx.panel, ctx.screen);
 });
 
 ipcRenderer.on('fx-outro-end', () => {
@@ -485,6 +487,13 @@ $('copyBtn').addEventListener('click', () => {
   if (editor.textContent.trim()) ipcRenderer.send('copy-only', editor.textContent.trim());
   setMenu(false);
 });
+const autoMic = $('autoMic');
+autoMic.checked = localStorage.getItem('autoMic') !== '0';
+autoMic.addEventListener('change', () => {
+  localStorage.setItem('autoMic', autoMic.checked ? '1' : '0');
+  if (!autoMic.checked && listening) stopListening();
+});
+
 $('trashBtn').addEventListener('click', () => {
   editor.textContent = '';
   committed = ''; partial = ''; lastRender = '';

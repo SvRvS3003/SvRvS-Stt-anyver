@@ -192,7 +192,7 @@ function createWindow() {
     resizable: false,
     show: false,
     backgroundColor: '#00000000',
-    webPreferences: { contextIsolation: false, nodeIntegration: true }
+    webPreferences: { contextIsolation: false, nodeIntegration: true, backgroundThrottling: false }
   });
   win.webContents.on('console-message', (e, level, message, line, sourceId) => {
     if (level >= 2) console.log('[renderer]', message, '(' + sourceId + ':' + line + ')');
@@ -213,6 +213,13 @@ function openPanel() {
   win.showInactive();
   win.setAlwaysOnTop(true, 'screen-saver');
   win.webContents.send('fx-intro', ctx);
+  // Renderer animatsiyasi to'xtab qolsa ham panel albatta ko'rinishi uchun zaxira.
+  setTimeout(() => {
+    if (fxActive && win && !win.isDestroyed()) {
+      leaveFx();
+      win.webContents.send('fx-intro-end');
+    }
+  }, 1700);
 }
 
 function startOutro() {
