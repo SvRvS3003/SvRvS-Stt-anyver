@@ -188,6 +188,17 @@ function stopListening() {
 
 ipcRenderer.on('resized', () => autoSize());
 ipcRenderer.on('deactivated', () => stopListening());
+ipcRenderer.on('activated', () => {
+  // Har chaqirilganda panel toza holatda: bo'sh maydon, minimal balandlik, idle animatsiya.
+  if (listening) stopListening();
+  editor.textContent = '';
+  committed = ''; partial = ''; prevLiveCount = 0; lastRender = '';
+  editor.dataset.placeholder = 'Gapiring yoki matnni tahrirlang...';
+  panel.classList.remove('denied');
+  makeLottie($('micAnim'), 'voice_outlined2.json', false, true);
+  lastSentHeight = 0;
+  autoSize();
+});
 
 ipcRenderer.on('engine', (e, msg) => {
   if (msg.type === 'ready') {

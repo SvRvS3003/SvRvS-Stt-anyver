@@ -1,5 +1,6 @@
 // language: C++, file: win_target.cpp, target: Windows 11, MSVC
-// Alt+Q paytida fokus oynasi va kursor joyini saqlash, Send paytida aynan o'sha yerga Ctrl+V.
+// Alt+Q paytida fokus oynasi, kiritish kursori (caret) va sichqoncha joyini saqlash;
+// Send paytida aynan o'sha maydonning kursoriga Ctrl+V yuborish.
 #include <windows.h>
 #include <cstdio>
 #include <cstdlib>
@@ -39,21 +40,54 @@ int main(int argc, char** argv) {
         HWND top = GetForegroundWindow();
         DWORD pid = 0;
         DWORD tid = GetWindowThreadProcessId(top, &pid);
+        HWND focus = top;
+        LONG caretTop = 0, caretLeft = 0, caretBottom = 0;
+        bool hasCaret = false;
+
         GUITHREADINFO gti = {};
         gti.cbSize = sizeof(gti);
-        HWND focus = top;
-        POINT caret = { 0, 0 };
         if (GetGUIThreadInfo(tid, &gti) && gti.hwndFocus) focus = gti.hwndFocus;
-        GetCaretPos(&caret);
-        printf("%llu %llu %ld %ld\n",
+
+        // Fokus maydoni boshqa threadda bo'lishi mumkin (Notepad, brauzerlar) - o'sha threaddan o'qiymiz.
+        DWORD focusPid = 0;
+        DWORD focusTid = GetWindowThreadProcessId(focus, &focusPid);
+        GUITHREADINFO gti2 = {};
+        gti2.cbSize = sizeof(gti2);
+        if (GetGUIThreadInfo(focusTid, &gti2) && gti2.rcCaret.bottom > gti2.rcCaret.top) {
+            POINT pt = { gti2.rcCaret.left, gti2.rcCaret.top };
+            ClientToScreen(focus, &pt);
+            caretLeft = pt.x;
+            caretTop = pt.y;
+            caretBottom = pt.y + (gti2.rcCaret.bottom - gti2.rcCaret.top);
+            hasCaret = true;
+        }
+        // Zaxira: WinUI/UWP ilovalarda rcCaret bo'sh bo'lsa, GetCaretPos ni sinaymiz.
+        if (!hasCaret && focusTid) {
+            if (AttachThreadInput(GetCurrentThreadId(), focusTid, TRUE)) {
+                POINT cp = { 0, 0 };
+                if (GetCaretPos(&cp) && (cp.x || cp.y)) {
+                    ClientToScreen(focus, &cp);
+                    caretLeft = cp.x;
+                    caretTop = cp.y;
+                    caretBottom = cp.y + 18;
+                    hasCaret = true;
+                }
+                AttachThreadInput(GetCurrentThreadId(), focusTid, FALSE);
+            }
+        }
+        POINT mouse = { 0, 0 };
+        GetCursorPos(&mouse);
+        // top focus mouseX mouseY caretLeft caretTop caretBottom
+        printf("%llu %llu %ld %ld %ld %ld %ld\n",
                (unsigned long long)(uintptr_t)top,
                (unsigned long long)(uintptr_t)focus,
-               caret.x, caret.y);
+               mouse.x, mouse.y, caretLeft, caretTop, hasCaret ? caretBottom : 0);
         return 0;
     }
     if (!strcmp(argv[1], "paste") && argc >= 7) {
         HWND top = (HWND)(uintptr_t)_strtoui64(argv[2], nullptr, 10);
         HWND focus = (HWND)(uintptr_t)_strtoui64(argv[3], nullptr, 10);
+        BOOL hasCaret = atoi(argv[4]) || atoi(argv[5]);
         LONG cx = (LONG)atol(argv[4]);
         LONG cy = (LONG)atol(argv[5]);
         FILE* f = nullptr;
@@ -69,11 +103,15 @@ int main(int argc, char** argv) {
         DWORD myTid = GetCurrentThreadId();
         BOOL attached = AttachThreadInput(myTid, targetTid, TRUE);
         if (top && IsWindow(top)) {
-            ShowWindow(top, SW_RESTORE);
+            if (IsIconic(top)) ShowWindow(top, SW_RESTORE);
             SetForegroundWindow(top);
         }
         if (focus && IsWindow(focus)) SetFocus(focus);
-        SetCaretPos(cx, cy);
+        if (hasCaret) {
+            POINT origin = { 0, 0 };
+            ClientToScreen(focus, &origin);
+            SetCaretPos(cx - origin.x, cy - origin.y);
+        }
         if (attached) AttachThreadInput(myTid, targetTid, FALSE);
         Sleep(90);
         SendCtrlV();
