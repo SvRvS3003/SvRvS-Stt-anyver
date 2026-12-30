@@ -1,6 +1,7 @@
 // language: JavaScript (Electron main), file: main.js, target: Windows 11
-// Alt+Q: kursor tepasida ixcham Telegram diktant paneli. Ochilish/yopilishda oyna butun ekranga
-// kengayib, nuqtalar butun ekrandan yig'iladi/sochiladi (fx-intro / fx-outro), so'ng panel holatiga qaytadi.
+// Alt+Q: kursor tepasida ixcham Telegram diktant paneli.
+// Ochilish/yopilish: oyna vaqtincha butun ekranga kengayadi, nuqtalar ekran chap chetidan
+// prujina fizikasi bilan oqib kelib panelni yasaydi; yopilishda panel shaklidan atrofga sochiladi.
 const { app, BrowserWindow, globalShortcut, ipcMain, clipboard, screen, session } = require('electron');
 const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
@@ -33,6 +34,8 @@ const LANG_MODELS = {
   'uk': 'en-ru-uk.tzf'
 };
 
+// Holat mashinasi: idle -> intro -> open -> outro -> idle
+let phase = 'idle';
 let win = null;
 let engine = null;
 let targetInfo = { top: '0', focus: '0', mx: 0, my: 0, cx: 0, cy: 0 };
@@ -40,7 +43,7 @@ let anchor = { x: 600, y: 400, gap: 38, growUp: true };
 let ready = false;
 let menuOpen = false;
 let lastHeight = MIN_H;
-let fxActive = false;
+let fxTimer = null;
 
 function debugLog() {
   if (DEBUG) console.log('[dbg]', ...arguments);
@@ -102,30 +105,31 @@ function panelGeometry(h) {
 }
 
 function placePanel() {
-  if (!win || win.isDestroyed() || fxActive) return;
+  if (!win || win.isDestroyed()) return;
+  if (phase === 'intro' || phase === 'outro') return;
   const g = panelGeometry(lastHeight);
   win.setBounds({ x: g.x, y: g.y, width: g.w, height: g.h });
 }
 
+// Panel va ekran to'g'ri to'rtburchaklari (FX oynasi butun ekranga kengaygan payt uchun).
 function fxContext() {
   const g = panelGeometry(lastHeight);
   const b = g.display.bounds;
   return {
-    panel: { x: g.x + PANEL_INSET, y: g.y + PANEL_INSET, w: g.w - PANEL_INSET * 2, h: g.h - PANEL_INSET * 2 },
+    panel: { x: g.x - b.x + PANEL_INSET, y: g.y - b.y + PANEL_INSET, w: g.w - PANEL_INSET * 2, h: g.h - PANEL_INSET * 2 },
     screen: { x: b.x, y: b.y, w: b.width, h: b.height }
   };
 }
 
+// Oynani butun ekranga kengaytirish (FX chizish uchun), fokus olmasdan, click-through.
 function enterFx() {
   const ctx = fxContext();
-  fxActive = true;
   win.setIgnoreMouseEvents(true);
   win.setBounds({ x: ctx.screen.x, y: ctx.screen.y, width: ctx.screen.w, height: ctx.screen.h });
   return ctx;
 }
 
 function leaveFx() {
-  fxActive = false;
   win.setIgnoreMouseEvents(false);
   const g = panelGeometry(lastHeight);
   win.setBounds({ x: g.x, y: g.y, width: g.w, height: g.h });
@@ -200,54 +204,97 @@ function createWindow() {
   win.webContents.on('did-fail-load', (e, code, desc) => console.log('[load-fail]', code, desc));
   if (process.env.STT_TEST_MIC) win.loadFile(path.join(ROOT, 'index.html'), { query: { testmic: '1' } });
   else win.loadFile(path.join(ROOT, 'index.html'));
-  win.on('closed', () => { win = null; stopEngine(); win = null; fxActive = false; });
+  win.on('closed', () => {
+    win = null; stopEngine(); phase = 'idle'; clearTimeout(fxTimer); fxTimer = null;
+  });
+}
+
+function clearFxTimer() {
+  clearTimeout(fxTimer); fxTimer = null;
 }
 
 function openPanel() {
-  if (fxActive) return;
+  if (phase === 'intro' || phase === 'open') return;
+  if (!win || win.isDestroyed()) createWindow();
+  clearFxTimer();
+  // Oldingi outro tugallanmagan bo'lsa — tozalab tashlaymiz.
+  if (phase === 'outro') { leaveFx(); win.hide(); stopEngine(); }
+
   targetInfo = captureForeground();
   anchor = makeAnchor(targetInfo);
   lastHeight = MIN_H;
   menuOpen = false;
+  phase = 'intro';
   debugLog('openPanel target=' + JSON.stringify(targetInfo) + ' anchor=' + JSON.stringify(anchor));
+
   const ctx = enterFx();
   win.showInactive();
   win.setAlwaysOnTop(true, 'screen-saver');
   win.webContents.send('fx-intro', ctx);
-  // Renderer animatsiyasi to'xtab qolsa ham panel albatta ko'rinishi uchun zaxira.
-  setTimeout(() => {
-    if (fxActive && win && !win.isDestroyed()) {
+  debugLog('fx-intro ' + JSON.stringify(ctx.panel));
+
+  // Renderer animatsiyasi to'xtab qolsa ham panel albatta chiqadi.
+  fxTimer = setTimeout(() => {
+    if (phase === 'intro') {
+      debugLog('fx zaxira -> reveal');
       leaveFx();
+      phase = 'open';
       win.webContents.send('fx-intro-end');
     }
-  }, 1700);
+  }, 1600);
+}
+
+function finishOutro() {
+  clearFxTimer();
+  leaveFx();
+  if (win && !win.isDestroyed()) win.hide();
+  stopEngine();
+  phase = 'idle';
+  debugLog('outro tugadi');
 }
 
 function startOutro() {
-  if (!win || win.isDestroyed() || !win.isVisible() || fxActive) return;
+  if (phase !== 'open') return;
+  if (!win || win.isDestroyed() || !win.isVisible()) { phase = 'idle'; return; }
+  clearFxTimer();
+  phase = 'outro';
+  debugLog('startOutro');
   const ctx = enterFx();
   win.webContents.send('fx-outro', ctx);
-  setTimeout(() => {
-    if (fxActive && win && !win.isDestroyed()) { leaveFx(); win.hide(); stopEngine(); }
-  }, 1400);
+  fxTimer = setTimeout(finishOutro, 1500);
+}
+
+// Intro paytida Alt+Q bosilsa — animatsiyani bekor qilib hammasini to'g'ridan-to'g'ri yopish.
+function cancelIntro() {
+  clearFxTimer();
+  leaveFx();
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('fx-abort');
+    win.hide();
+  }
+  stopEngine();
+  phase = 'idle';
+  debugLog('intro bekor qilindi');
 }
 
 let lastToggle = 0;
 function toggleWindow() {
   const now = Date.now();
-  if (now - lastToggle < 350) { debugLog('toggle debounce'); return; }
+  if (now - lastToggle < 300) { debugLog('toggle debounce'); return; }
   lastToggle = now;
   if (!win || win.isDestroyed()) createWindow();
-  debugLog('toggle visible=' + win.isVisible() + ' fxActive=' + fxActive);
-  if (win.isVisible()) startOutro();
-  else openPanel();
+  debugLog('toggle phase=' + phase);
+  if (phase === 'idle') openPanel();
+  else if (phase === 'open') startOutro();
+  else if (phase === 'intro') cancelIntro();
+  // phase === 'outro': tugashini kutamiz (odatda < 0.6 s).
 }
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => { if (win && !win.isDestroyed()) openPanel(); });
+  app.on('second-instance', () => { if (phase === 'idle') openPanel(); });
   app.whenReady().then(() => {
     session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(permission === 'media'));
     session.defaultSession.setPermissionCheckHandler((wc, permission) => permission === 'media');
@@ -267,24 +314,25 @@ app.on('will-quit', () => {
 ipcMain.on('debug', (e, m) => debugLog(m));
 ipcMain.on('auto-size', (e, height) => {
   lastHeight = Math.max(MIN_H, Math.min(MAX_H, Math.round(height)));
-  if (!menuOpen && !fxActive) placePanel();
+  if (!menuOpen) placePanel();
 });
 ipcMain.on('menu-toggle', (e, open) => {
   menuOpen = !!open;
-  if (!fxActive) placePanel();
+  placePanel();
 });
 ipcMain.on('fx-intro-done', () => {
-  if (!win || win.isDestroyed()) return;
-  debugLog('fx-intro-done -> leaveFx');
+  if (phase !== 'intro') return;
+  clearFxTimer();
+  debugLog('fx-intro-done');
   leaveFx();
+  phase = 'open';
   win.webContents.send('fx-intro-end');
 });
 ipcMain.on('fx-outro-done', () => {
-  if (!win || win.isDestroyed()) return;
-  leaveFx();
-  win.hide();
-  stopEngine();
-  win.webContents.send('fx-outro-end');
+  if (phase !== 'outro') return;
+  debugLog('fx-outro-done');
+  finishOutro();
+  if (win && !win.isDestroyed()) win.webContents.send('fx-outro-end');
 });
 ipcMain.on('request-close', () => startOutro());
 ipcMain.on('start', (e, lang) => startEngine(lang));
@@ -308,6 +356,9 @@ ipcMain.on('submit', (e, text) => {
     debugLog('paste xatosi:', err.message);
     clipboard.writeText(text);
   }
+  clearFxTimer();
+  leaveFx();
+  phase = 'idle';
   win.hide();
   stopEngine();
 });

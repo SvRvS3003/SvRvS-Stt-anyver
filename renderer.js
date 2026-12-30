@@ -8,17 +8,24 @@ const path = require('path');
 const $ = id => document.getElementById(id);
 const panel = $('panel'), editor = $('editor'), langSelect = $('langSelect'), menu = $('settingsMenu');
 
-// FX: butun ekran oynasida ishlaydi (fx-intro/fx-outro da oyna ekran o'lchamiga kengayadi).
+// FX: oyna vaqtincha butun ekranga kengayadi. Nuqtalar chap chetdan prujina fizikasi bilan
+// oqib kelib panel shaklini yasaydi, so'ng panel nuqtalar so'nishi bilan sinxron ochiladi.
 const fx = (() => {
   const canvas = document.getElementById('fx');
   const ctx = canvas.getContext('2d');
   const COLORS = ['rgb(94,179,246)', 'rgb(51,144,236)', 'rgb(196,226,255)', 'rgb(234,244,255)'];
+  const STIFF = 30;        // prujina tortish qattiqligi
+  const DAMP = 8;          // havo qarshiligi
+  const REVEAL_MS = 200;   // panel ochilish davomiyligi (nuqtalar so'nishi bilan sinxron)
+  const NEAR = 14;         // targetga "yetdi" chegarasi (px)
   let W = 0, H = 0, dpr = 1;
   let parts = [];
   let raf = 0;
   let mode = 'idle';
   let t0 = 0;
+  let lastFrame = 0;
   let revealed = false;
+  let revealStart = 0;
 
   function setSize(w, h) {
     W = Math.max(1, Math.round(w)); H = Math.max(1, Math.round(h));
@@ -59,21 +66,29 @@ const fx = (() => {
     setSize(scr ? scr.w : window.innerWidth, scr ? scr.h : window.innerHeight);
     const n = count(pr);
     parts = [];
+    const pcx = pr.x + pr.w / 2, pcy = pr.y + pr.h / 2;
     for (let i = 0; i < n; i++) {
       const p = samplePoint(pr);
+      // Nuqtalar PANEL O'Z JOYIDA (kursor tepasida) paydo bo'ladi — panel atrofidagi ellipsda.
+      const ang = Math.random() * 6.2831853;
+      const rr = 0.25 + Math.random() * 0.85;
       parts.push({
         tx: p.x, ty: p.y,
-        sx: Math.random() * W, sy: Math.random() * H,   // butun ekrandan
-        delay: Math.random() * 140,
-        dur: 340 + Math.random() * 170,
+        x: pcx + Math.cos(ang) * pr.w * 0.55 * rr,
+        y: pcy + Math.sin(ang) * pr.h * 0.9 * rr,
+        vx: (Math.random() - 0.5) * 120,
+        vy: (Math.random() - 0.5) * 120,
+        delay: ((p.x - pr.x) / pr.w) * 0.11 + Math.random() * 0.06,
         r: 1 + Math.random() * 1.7,
         color: COLORS[(Math.random() * COLORS.length) | 0],
-        wob: (Math.random() - 0.5) * 34
+        age: 0
       });
     }
     mode = 'intro';
     t0 = performance.now();
+    lastFrame = t0;
     revealed = false;
+    revealStart = 0;
     panel.style.opacity = '0';
     loop();
   }
@@ -87,69 +102,103 @@ const fx = (() => {
     for (let i = 0; i < n; i++) {
       const p = samplePoint(pr);
       const ang = Math.atan2(p.y - cy, p.x - cx) + (Math.random() - 0.5) * 1.6;
-      const speed = 260 + Math.random() * 900;
+      const speed = 300 + Math.random() * 1000;
       parts.push({
         x: p.x, y: p.y,
         vx: Math.cos(ang) * speed,
         vy: Math.sin(ang) * speed,
-        delay: Math.random() * 90,
-        dur: 430 + Math.random() * 280,
+        delay: Math.random() * 70,
+        dur: 380 + Math.random() * 260,
         r: 1 + Math.random() * 1.7,
         color: COLORS[(Math.random() * COLORS.length) | 0]
       });
     }
     mode = 'outro';
     t0 = performance.now();
-    panel.style.opacity = '0';
+    lastFrame = t0;
     loop();
+  }
+
+  function abort() {
+    cancelAnimationFrame(raf);
+    raf = 0;
+    mode = 'idle';
+    parts = [];
+    ctx.clearRect(0, 0, W, H);
+    panel.style.opacity = '0';
   }
 
   function loop() {
     const now = performance.now();
+    const dt = Math.min(0.033, Math.max(0.001, (now - lastFrame) / 1000));
+    lastFrame = now;
     ctx.clearRect(0, 0, W, H);
-    let done = true;
+    let done = false;
 
     if (mode === 'intro') {
+      // Fizika: prujina tortish kuchi + havo qarshiligi.
+      let near = 0;
+      const near2 = NEAR * NEAR;
       for (const p of parts) {
-        const t = (now - t0 - p.delay) / p.dur;
-        if (t < 0) { done = false; continue; }
-        if (t < 1) done = false;
-        const tt = Math.max(0, Math.min(1, t));
-        const e = 1 - Math.pow(1 - tt, 3);
-        const x = p.sx + (p.tx - p.sx) * e;
-        const y = p.sy + (p.ty - p.sy) * e + Math.sin(tt * Math.PI) * p.wob;
-        const alpha = tt < 0.8 ? Math.min(1, tt * 2) * 0.85 : (1 - tt) / 0.2 * 0.85;
-        dot(x, y, p.r, p.color, alpha);
+        p.age += dt;
+        const local = p.age - p.delay;
+        if (local < 0) continue;
+        const dx = p.tx - p.x, dy = p.ty - p.y;
+        p.vx += (dx * STIFF - p.vx * DAMP) * dt;
+        p.vy += (dy * STIFF - p.vy * DAMP) * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        if (dx * dx + dy * dy <= near2) near++;
       }
-      if (!revealed && now - t0 >= 330) {
+      const nearRatio = near / parts.length;
+      if (!revealed && (nearRatio >= 0.97 || now - t0 >= 900)) {
         revealed = true;
-        panel.style.opacity = '1';
+        revealStart = now;
+      }
+      let alphaMul = 1;
+      if (revealed) {
+        const k = Math.min(1, (now - revealStart) / REVEAL_MS);
+        const smooth = k * k * (3 - 2 * k);
+        panel.style.opacity = smooth.toFixed(3);
+        alphaMul = 1 - smooth;
+        if (k >= 1) done = true;
+      }
+      for (const p of parts) {
+        const local = p.age - p.delay;
+        if (local < 0) continue;
+        const alpha = Math.min(1, local / 0.14) * 0.85 * alphaMul;
+        dot(p.x, p.y, p.r, p.color, alpha);
       }
     } else if (mode === 'outro') {
+      const fade = Math.min(1, (now - t0) / 130);
+      panel.style.opacity = (1 - fade).toFixed(3);
+      done = true;
       for (const p of parts) {
         const t = (now - t0 - p.delay) / p.dur;
         if (t < 0) { done = false; continue; }
         if (t >= 1) continue;
         done = false;
         const secs = (t * p.dur) / 1000;
-        const x = p.x + p.vx * secs;
-        const y = p.y + p.vy * secs;
+        const damp = Math.pow(0.985, (t * p.dur) / 16.7);
+        const x = p.x + p.vx * secs * damp;
+        const y = p.y + p.vy * secs * damp + 26 * t * t;
         const alpha = (1 - t) * 0.9;
         dot(x, y, p.r, p.color, alpha);
       }
     }
 
     if (done) {
+      const ended = mode;
       ctx.clearRect(0, 0, W, H);
       mode = 'idle';
       raf = 0;
-      if (window.__fxDone) { const cb = window.__fxDone; window.__fxDone = null; cb(); }
+      ipcRenderer.send(ended === 'outro' ? 'fx-outro-done' : 'fx-intro-done');
       return;
     }
     raf = requestAnimationFrame(loop);
   }
 
-  return { intro, outro, setSize };
+  return { intro, outro, abort, setSize };
 })();
 
 const ANIM_CACHE = new Map();
@@ -326,6 +375,18 @@ function stopListening() {
   renderLive();
 }
 
+function resetPanelState() {
+  if (listening) stopListening();
+  editor.textContent = '';
+  committed = ''; partial = ''; prevLiveCount = 0; lastRender = '';
+  editor.dataset.placeholder = 'Gapiring yoki matnni tahrirlang...';
+  panel.classList.remove('denied');
+  makeLottie($('micAnim'), 'voice_outlined2.json', false, true);
+  lastSentHeight = 0;
+}
+
+ipcRenderer.on('resized', () => autoSize());
+
 function placePanelDom(pr) {
   panel.style.position = 'fixed';
   panel.style.margin = '0';
@@ -343,38 +404,31 @@ function resetPanelDom() {
   panel.style.height = '';
 }
 
-function resetPanelState() {
-  if (listening) stopListening();
-  editor.textContent = '';
-  committed = ''; partial = ''; prevLiveCount = 0; lastRender = '';
-  editor.dataset.placeholder = 'Gapiring yoki matnni tahrirlang...';
-  panel.classList.remove('denied');
-  makeLottie($('micAnim'), 'voice_outlined2.json', false, true);
-  lastSentHeight = 0;
-}
-
-ipcRenderer.on('resized', () => autoSize());
-
 ipcRenderer.on('fx-intro', (e, ctx) => {
   resetPanelState();
   placePanelDom(ctx.panel);
-  window.__fxDone = () => { ipcRenderer.send('fx-intro-done'); };
   fx.intro(ctx.panel, ctx.screen);
 });
 
 ipcRenderer.on('fx-intro-end', () => {
-  resetPanelDom();
   panel.style.opacity = '1';
+  resetPanelDom();
   lastSentHeight = 0;
   autoSize();
   if ($('autoMic').checked && !listening) startListening();
 });
 
+ipcRenderer.on('fx-abort', () => {
+  fx.abort();
+  resetPanelDom();
+  panel.style.opacity = '0';
+});
+
 ipcRenderer.on('fx-outro', (e, ctx) => {
   if (listening) stopListening();
+  setMenu(false);
   placePanelDom(ctx.panel);
   panel.style.opacity = '0';
-  window.__fxDone = () => { ipcRenderer.send('fx-outro-done'); };
   fx.outro(ctx.panel, ctx.screen);
 });
 
