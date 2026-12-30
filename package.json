@@ -1,0 +1,13 @@
+{
+  "name": "telegram-stt-dictator",
+  "version": "1.0.0",
+  "description": "Telegram TinyASR asosidagi mustaqil ovozli diktant oynasi",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "dependencies": {
+    "electron": "35.7.5",
+    "lottie-web": "5.13.0"
+  }
+}

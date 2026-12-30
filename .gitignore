@@ -1,0 +1,7 @@
+node_modules/
+models/
+core/*.exe
+core/*.lib
+*.log
+.send_text.txt
+animations/*.gz
