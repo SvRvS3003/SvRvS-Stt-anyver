@@ -1,7 +1,3 @@
-// language: JavaScript (Electron main), file: main.js, target: Windows 11
-// Alt+Q: kursor tepasida ixcham Telegram diktant paneli.
-// Ochilish/yopilish: oyna vaqtincha butun ekranga kengayadi, nuqtalar ekran chap chetidan
-// prujina fizikasi bilan oqib kelib panelni yasaydi; yopilishda panel shaklidan atrofga sochiladi.
 const { app, BrowserWindow, globalShortcut, ipcMain, clipboard, screen, session } = require('electron');
 const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
@@ -18,7 +14,7 @@ const MAX_H = 300;
 const WIDTH = 470;
 const GAP_CM = 1;
 const CM_PX = 37.795;
-const PANEL_INSET = 5; // .tg-panel margin (oyna va panel orasidagi farq)
+const PANEL_INSET = 5;
 
 function gapPx() {
   const factor = screen.getPrimaryDisplay().scaleFactor || 1;
@@ -34,7 +30,6 @@ const LANG_MODELS = {
   'uk': 'en-ru-uk.tzf'
 };
 
-// Holat mashinasi: idle -> intro -> open -> outro -> idle
 let phase = 'idle';
 let win = null;
 let engine = null;
@@ -44,6 +39,9 @@ let ready = false;
 let menuOpen = false;
 let lastHeight = MIN_H;
 let fxTimer = null;
+let introEndTimer = null;
+let menuExtra = 0;
+let moveTimer = null;
 
 function debugLog() {
   if (DEBUG) console.log('[dbg]', ...arguments);
@@ -73,7 +71,6 @@ function makeAnchor(info) {
   return { x: area.x + Math.round(area.width / 2), y: area.y + Math.round(area.height / 2), gap, growUp: true };
 }
 
-// Kursor tepasida 1 sm: yuqorida joy bo'lsa tepada (yuqoriga o'sadi), aks holda pastda.
 function panelGeometry(h) {
   const hh = Math.max(MIN_H, Math.min(MAX_H, Math.round(h)));
   const w = WIDTH;
@@ -108,20 +105,29 @@ function placePanel() {
   if (!win || win.isDestroyed()) return;
   if (phase === 'intro' || phase === 'outro') return;
   const g = panelGeometry(lastHeight);
-  win.setBounds({ x: g.x, y: g.y, width: g.w, height: g.h });
+  const b = g.display.bounds;
+
+  const extra = menuOpen ? menuExtra : 0;
+  const h = g.h + extra;
+  const y = extra ? Math.max(b.y, Math.min(g.y, b.y + b.height - h)) : g.y;
+  win.setBounds({ x: g.x, y, width: g.w, height: h });
+  debugLog('placePanel extra=' + extra + ' bounds=' + JSON.stringify({ x: g.x, y, w: g.w, h }));
+
+  win.webContents.send('panel-abs', extra ? {
+    x: PANEL_INSET, y: PANEL_INSET,
+    w: g.w - PANEL_INSET * 2, h: g.h - PANEL_INSET * 2, inset: PANEL_INSET
+  } : null);
 }
 
-// Panel va ekran to'g'ri to'rtburchaklari (FX oynasi butun ekranga kengaygan payt uchun).
 function fxContext() {
   const g = panelGeometry(lastHeight);
   const b = g.display.bounds;
   return {
-    panel: { x: g.x - b.x + PANEL_INSET, y: g.y - b.y + PANEL_INSET, w: g.w - PANEL_INSET * 2, h: g.h - PANEL_INSET * 2 },
+    panel: { x: g.x - b.x + PANEL_INSET, y: g.y - b.y + PANEL_INSET, w: g.w - PANEL_INSET * 2, h: g.h - PANEL_INSET * 2, inset: PANEL_INSET },
     screen: { x: b.x, y: b.y, w: b.width, h: b.height }
   };
 }
 
-// Oynani butun ekranga kengaytirish (FX chizish uchun), fokus olmasdan, click-through.
 function enterFx() {
   const ctx = fxContext();
   win.setIgnoreMouseEvents(true);
@@ -133,6 +139,18 @@ function leaveFx() {
   win.setIgnoreMouseEvents(false);
   const g = panelGeometry(lastHeight);
   win.setBounds({ x: g.x, y: g.y, width: g.w, height: g.h });
+}
+
+function syncAnchorFromWindow() {
+  if (!win || win.isDestroyed() || phase !== 'open') return;
+  const b = win.getBounds();
+  const extra = menuOpen ? menuExtra : 0;
+  anchor = {
+    x: Math.round(b.x + b.width / 2),
+    y: anchor.growUp ? b.y + b.height - extra + anchor.gap : b.y - anchor.gap,
+    gap: anchor.gap,
+    growUp: anchor.growUp
+  };
 }
 
 function stopEngine() {
@@ -202,6 +220,12 @@ function createWindow() {
     if (level >= 2) console.log('[renderer]', message, '(' + sourceId + ':' + line + ')');
   });
   win.webContents.on('did-fail-load', (e, code, desc) => console.log('[load-fail]', code, desc));
+
+  win.on('move', () => {
+    if (phase !== 'open') return;
+    clearTimeout(moveTimer);
+    moveTimer = setTimeout(syncAnchorFromWindow, 70);
+  });
   if (process.env.STT_TEST_MIC) win.loadFile(path.join(ROOT, 'index.html'), { query: { testmic: '1' } });
   else win.loadFile(path.join(ROOT, 'index.html'));
   win.on('closed', () => {
@@ -211,15 +235,14 @@ function createWindow() {
 
 function clearFxTimer() {
   clearTimeout(fxTimer); fxTimer = null;
+  clearTimeout(introEndTimer); introEndTimer = null;
 }
 
-// Panel DOM'i oynani kengaytirishdan OLDIN ekran koordinatasiga joylashtiriladi —
-// oyna kengayganda panel aynan o'z joyida, sakrash/flicker'siz paydo bo'ladi.
 function openPanel() {
   if (phase === 'intro' || phase === 'open') return;
   if (!win || win.isDestroyed()) createWindow();
   clearFxTimer();
-  // Oldingi outro tugallanmagan bo'lsa — tozalab tashlaymiz.
+
   if (phase === 'outro') { leaveFx(); win.hide(); stopEngine(); }
 
   targetInfo = captureForeground();
@@ -231,19 +254,47 @@ function openPanel() {
 
   const ctx = fxContext();
   win.webContents.send('fx-intro-prepare', ctx);
-  fxTimer = setTimeout(beginIntroFx, 400);
+  fxTimer = setTimeout(beginIntroFx, 70);
 }
+
+let introCtx = null;
 
 function beginIntroFx() {
   if (phase !== 'intro') return;
   clearFxTimer();
-  const ctx = enterFx();
+  const ctx = fxContext();
+  introCtx = ctx;
+
+  win.setOpacity(0);
+  win.setIgnoreMouseEvents(true);
+  win.setBounds({ x: ctx.screen.x, y: ctx.screen.y, width: ctx.screen.w, height: ctx.screen.h });
   win.showInactive();
   win.setAlwaysOnTop(true, 'screen-saver');
-  win.webContents.send('fx-intro', ctx);
-  debugLog('fx-intro ' + JSON.stringify(ctx.panel));
-  // Renderer animatsiyasi to'xtab qolsa ham panel albatta chiqadi.
-  fxTimer = setTimeout(sendIntroEnd, 1600);
+  win.webContents.send('fx-intro-show');
+  fxTimer = setTimeout(capturePanelIntro, 500);
+}
+
+async function capturePanelIntro() {
+  if (phase !== 'intro' || !introCtx) return;
+  clearFxTimer();
+  const ctx = introCtx;
+  let img = null;
+  try {
+    const native = await win.webContents.capturePage({
+      x: ctx.panel.x, y: ctx.panel.y, width: ctx.panel.w, height: ctx.panel.h
+    });
+    if (!native.isEmpty()) img = native.toDataURL();
+  } catch (err) { debugLog('capture xato: ' + err.message); }
+  if (!win || win.isDestroyed()) return;
+  if (img) win.webContents.send('fx-intro', { ...ctx, img });
+  else win.webContents.send('fx-intro', ctx);
+  debugLog('fx-intro ' + (img ? ('img ' + img.length + 'b') : 'img yoq') + ' ' + JSON.stringify(ctx.panel));
+
+  fxTimer = setTimeout(() => {
+    if (phase === 'intro' && win && !win.isDestroyed()) win.setOpacity(1);
+  }, 400);
+
+  introEndTimer = setTimeout(sendIntroEnd, 1600);
 }
 
 function sendIntroEnd() {
@@ -252,7 +303,7 @@ function sendIntroEnd() {
   debugLog('fx-intro-end yuborildi');
   phase = 'open';
   win.webContents.send('fx-intro-end');
-  // Renderer panelni joyiga qo'ygach (ack) oyna panel o'lchamiga qaytadi.
+
   fxTimer = setTimeout(() => { if (phase === 'open') leaveFx(); }, 250);
 }
 
@@ -271,21 +322,45 @@ function startOutro() {
   clearFxTimer();
   phase = 'outro';
   debugLog('startOutro');
-  // Avval panel DOM'i ekran koordinatasiga o'tadi, keyin oyna kengayadi.
-  const ctx = fxContext();
-  win.webContents.send('fx-outro-prepare', ctx);
-  fxTimer = setTimeout(beginOutroFx, 400);
+
+  win.webContents.send('fx-outro-prepare');
+  fxTimer = setTimeout(beginOutroFx, 90);
 }
 
-function beginOutroFx() {
-  if (phase !== 'outro') return;
+function currentFxContext() {
+  const b = win.getBounds();
+  const d = screen.getDisplayMatching(b);
+  const db = d.bounds;
+  return {
+    panel: {
+      x: b.x - db.x + PANEL_INSET, y: b.y - db.y + PANEL_INSET,
+      w: b.width - PANEL_INSET * 2, h: b.height - PANEL_INSET * 2, inset: PANEL_INSET
+    },
+    screen: { x: db.x, y: db.y, w: db.width, h: db.height }
+  };
+}
+
+async function beginOutroFx() {
+  if (phase !== 'outro' || !win) return;
   clearFxTimer();
-  const ctx = enterFx();
-  win.webContents.send('fx-outro', ctx);
-  fxTimer = setTimeout(finishOutro, 1500);
+  if (menuOpen) { menuOpen = false; menuExtra = 0; placePanel(); }
+  const ctx = currentFxContext();
+  let img = null;
+  try {
+    const native = await win.webContents.capturePage({
+      x: PANEL_INSET, y: PANEL_INSET,
+      width: ctx.panel.w, height: ctx.panel.h
+    });
+    if (!native.isEmpty()) img = native.toDataURL();
+  } catch (err) { debugLog('outro capture xato: ' + err.message); }
+  if (phase !== 'outro' || !win || win.isDestroyed()) return;
+  win.setIgnoreMouseEvents(true);
+  win.setBounds({ x: ctx.screen.x, y: ctx.screen.y, width: ctx.screen.w, height: ctx.screen.h });
+  win.webContents.send('fx-outro', img ? { ...ctx, img } : ctx);
+  debugLog('fx-outro ' + (img ? ('img ' + img.length + 'b') : 'img yoq') + ' ' + JSON.stringify(ctx.panel));
+  fxTimer = setTimeout(finishOutro, 1600);
 }
 
-// Intro paytida Alt+Q bosilsa — animatsiyani bekor qilib hammasini to'g'ridan-to'g'ri yopish.
 function cancelIntro() {
   clearFxTimer();
   leaveFx();
@@ -308,7 +383,7 @@ function toggleWindow() {
   if (phase === 'idle') openPanel();
   else if (phase === 'open') startOutro();
   else if (phase === 'intro') cancelIntro();
-  // phase === 'outro': tugashini kutamiz (odatda < 0.6 s).
+
 }
 
 const gotLock = app.requestSingleInstanceLock();
@@ -337,11 +412,16 @@ ipcMain.on('auto-size', (e, height) => {
   lastHeight = Math.max(MIN_H, Math.min(MAX_H, Math.round(height)));
   if (!menuOpen) placePanel();
 });
-ipcMain.on('menu-toggle', (e, open) => {
+ipcMain.on('menu-toggle', (e, open, extra) => {
   menuOpen = !!open;
+  menuExtra = open ? Math.max(0, Math.round(extra || 0)) : 0;
   placePanel();
 });
 ipcMain.on('fx-intro-prepared', () => beginIntroFx());
+ipcMain.on('fx-capture-ready', () => capturePanelIntro());
+ipcMain.on('fx-intro-shown', () => {
+  if (phase === 'intro' && win && !win.isDestroyed()) win.setOpacity(1);
+});
 ipcMain.on('fx-intro-done', () => sendIntroEnd());
 ipcMain.on('fx-intro-acked', () => {
   if (phase !== 'open') return;

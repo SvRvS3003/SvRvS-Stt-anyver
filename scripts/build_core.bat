@@ -1,5 +1,4 @@
 @echo off
-rem TinyASR dvigateli va kursor yordamchisini yig'ish (MSVC Build Tools kerak).
 setlocal
 cd /d "%~dp0\..\core"
 where cl >nul 2>&1

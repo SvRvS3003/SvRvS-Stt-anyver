@@ -1,5 +1,3 @@
-# language: Python 3, file: scripts/fetch_models.py
-# TinyASR modellarini Hugging Face'dan yuklab, models/ papkasiga ochadi (Apache-2.0).
 import gzip
 import os
 import sys

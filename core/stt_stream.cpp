@@ -1,6 +1,3 @@
-// language: C++, file: stt_stream.cpp, target: Windows 11, MSVC (vcvars64)
-// Jonli TinyASR streaming: stdin dan 16 kHz mono float32 PCM, stdout ga real-time JSON hodisalar.
-// partial = gapirayotganda paydo bo'ladigan so'zlar; commit = yakunlangan so'zlar; eou = gap tugashi.
 #include "tinyasr.h"
 #include <cstdio>
 #include <cstdlib>
@@ -43,7 +40,7 @@ int main(int argc, char** argv) {
            tinyasr_session_lang(s), tinyasr_chunk_ms(m), tinyasr_version());
     fflush(stdout);
 
-    const size_t chunk = 16000 * 320 / 1000; // 5120 sample = 320 ms
+    const size_t chunk = 16000 * 320 / 1000;
     std::vector<float> pcm(chunk);
     for (;;) {
         size_t got = fread(pcm.data(), sizeof(float), chunk, stdin);

@@ -1,5 +1,3 @@
-// language: C++, file: win_target.cpp, target: Windows 11, MSVC
-// Alt+Q: fokus oynasi, matn kursori (caret) va sichqoncha joyini olish; Send: o'sha kursor joyiga Ctrl+V.
 #include <windows.h>
 #include <uiautomation.h>
 #include <ole2.h>
@@ -35,7 +33,6 @@ static void SendCtrlV() {
     SendInput(4, in, sizeof(INPUT));
 }
 
-// UI Automation TextPattern: WinUI/brauzer/Office kabi ilovalarda ham matn kursori to'rtburchagini beradi.
 static bool CaretFromUia(HWND focus, HWND top, LONG* outX, LONG* outY, LONG* outH) {
     IUIAutomation* uia = nullptr;
     if (FAILED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER,
@@ -104,7 +101,6 @@ int main(int argc, char** argv) {
         gti.cbSize = sizeof(gti);
         if (GetGUIThreadInfo(tid, &gti) && gti.hwndFocus) focus = gti.hwndFocus;
 
-        // 1) Fokus threadining rcCaret (Win32, brauzer, Electron, Office).
         DWORD focusPid = 0;
         DWORD focusTid = GetWindowThreadProcessId(focus, &focusPid);
         GUITHREADINFO gti2 = {};
@@ -117,7 +113,7 @@ int main(int argc, char** argv) {
             caretBottom = pt.y + (gti2.rcCaret.bottom - gti2.rcCaret.top);
             hasCaret = true;
         }
-        // 2) UI Automation TextPattern (WinUI Notepad, UWP, brauzerlar).
+
         if (!hasCaret) {
             LONG ux = 0, uy = 0, uh = 0;
             if (CaretFromUia(focus, top, &ux, &uy, &uh)) {
@@ -127,7 +123,7 @@ int main(int argc, char** argv) {
                 hasCaret = true;
             }
         }
-        // 3) Zaxira: GetCaretPos.
+
         if (!hasCaret && focusTid) {
             if (AttachThreadInput(GetCurrentThreadId(), focusTid, TRUE)) {
                 POINT cp = { 0, 0 };
@@ -144,7 +140,7 @@ int main(int argc, char** argv) {
 
         POINT mouse = { 0, 0 };
         GetCursorPos(&mouse);
-        // top focus mouseX mouseY caretLeft caretTop caretBottom
+
         printf("%llu %llu %ld %ld %ld %ld %ld\n",
                (unsigned long long)(uintptr_t)top,
                (unsigned long long)(uintptr_t)focus,
