@@ -1,3 +1,5 @@
 Set sh = CreateObject("WScript.Shell")
-sh.CurrentDirectory = "C:\Users\SvRvS\TelegramSTT"
-sh.Run """C:\Users\SvRvS\TelegramSTT\node_modules\electron\dist\electron.exe"" .", 0, False
+Set fso = CreateObject("Scripting.FileSystemObject")
+appDir = fso.GetParentFolderName(WScript.ScriptFullName)
+sh.CurrentDirectory = appDir
+sh.Run """" & appDir & "\node_modules\electron\dist\electron.exe"" .", 0, False

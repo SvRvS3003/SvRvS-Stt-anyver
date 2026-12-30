@@ -69,13 +69,21 @@ Dastur fon rejimida ishlaydi; `Alt+Q` — panelni ochish/yopish.
 
 ### Kompyuter yonganda avtostart
 
-`TelegramSTT.vbs` ni nusxalab qo'ying:
+`TelegramSTT.vbs` ni Startup papkasiga nusxalab qo'ying:
 
 ```
 %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\TelegramSTT.vbs
 ```
 
-Fayl ichidagi yo'lni o'z papkangizga moslang. Dastur ko'rinmas holda ishga tushadi va `Alt+Q` ni kutadi.
+U papkadagi ishchi skriptni chaqiradi (yo'lni o'z papkangizga moslang):
+
+```vbs
+Set sh = CreateObject("WScript.Shell")
+sh.Run "wscript.exe ""C:\Users\SvRvS\TelegramSTT\TelegramSTT.vbs""", 0, False
+```
+
+`TelegramSTT.vbs` o'zi joylashgan papkani topib, Electron'ni ko'rinmas holda ishga tushiradi va `Alt+Q` ni kutadi.
+Ishga tushgan har bir seans `app.log` fayliga yoziladi (boot, `Alt+Q`, xatolar).
 
 ## Boshqaruv
 

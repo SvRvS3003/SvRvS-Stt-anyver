@@ -7,6 +7,7 @@ const ROOT = __dirname;
 const CORE = path.join(ROOT, 'core');
 const MODELS = path.join(ROOT, 'models');
 const TMP_TEXT = path.join(ROOT, '.send_text.txt');
+const LOG_FILE = path.join(ROOT, 'app.log');
 const DEBUG = !!process.env.STT_DEBUG;
 
 const MIN_H = 118;
@@ -44,8 +45,14 @@ let menuExtra = 0;
 let moveTimer = null;
 
 function debugLog() {
-  if (DEBUG) console.log('[dbg]', ...arguments);
+  const line = Array.from(arguments).join(' ');
+  if (DEBUG) console.log('[dbg]', line);
+  try { fs.appendFileSync(LOG_FILE, new Date().toISOString() + ' ' + line + '\n'); } catch {}
 }
+
+process.on('uncaughtException', err => {
+  debugLog('uncaught: ' + ((err && err.stack) || err));
+});
 
 function captureForeground() {
   try {
@@ -217,9 +224,15 @@ function createWindow() {
     webPreferences: { contextIsolation: false, nodeIntegration: true, backgroundThrottling: false }
   });
   win.webContents.on('console-message', (e, level, message, line, sourceId) => {
-    if (level >= 2) console.log('[renderer]', message, '(' + sourceId + ':' + line + ')');
+    if (level >= 3) {
+      console.log('[renderer]', message, '(' + sourceId + ':' + line + ')');
+      debugLog('renderer-xato: ' + message + ' (' + sourceId + ':' + line + ')');
+    }
   });
-  win.webContents.on('did-fail-load', (e, code, desc) => console.log('[load-fail]', code, desc));
+  win.webContents.on('did-fail-load', (e, code, desc) => {
+    console.log('[load-fail]', code, desc);
+    debugLog('load-fail ' + code + ' ' + desc);
+  });
 
   win.on('move', () => {
     if (phase !== 'open') return;
@@ -392,16 +405,24 @@ if (!gotLock) {
 } else {
   app.on('second-instance', () => { if (phase === 'idle') openPanel(); });
   app.whenReady().then(() => {
+    try {
+      if (fs.statSync(LOG_FILE).size > 500000) fs.renameSync(LOG_FILE, LOG_FILE + '.old');
+    } catch {}
+    debugLog('boot electron=' + process.versions.electron + ' pid=' + process.pid);
     session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(permission === 'media'));
     session.defaultSession.setPermissionCheckHandler((wc, permission) => permission === 'media');
     createWindow();
     const ok = globalShortcut.register('Alt+Q', toggleWindow);
     debugLog('Alt+Q royxatga olindi=' + ok);
-    if (!ok) globalShortcut.register('Alt+Shift+Q', toggleWindow);
+    if (!ok) {
+      const ok2 = globalShortcut.register('Alt+Shift+Q', toggleWindow);
+      debugLog('Alt+Shift+Q zaxira royxatga olindi=' + ok2);
+    }
   });
 }
 
 app.on('will-quit', () => {
+  debugLog('quit');
   globalShortcut.unregisterAll();
   stopEngine();
   try { fs.unlinkSync(TMP_TEXT); } catch {}
