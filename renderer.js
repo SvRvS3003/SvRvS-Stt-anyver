@@ -1,11 +1,156 @@
 // language: JavaScript (Electron renderer), file: renderer.js, target: Windows 11
-// Telegram Lottie animatsiyalari + real-time TinyASR streaming + mustaqil auto-size.
+// Telegram Lottie animatsiyalari + real-time TinyASR streaming + mustaqil auto-size
+// + butun ekran bo'ylab nuqta zarrachalari (ochilish/yopilish).
 const { ipcRenderer } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
 const $ = id => document.getElementById(id);
 const panel = $('panel'), editor = $('editor'), langSelect = $('langSelect'), menu = $('settingsMenu');
+
+// FX: butun ekran oynasida ishlaydi (fx-intro/fx-outro da oyna ekran o'lchamiga kengayadi).
+const fx = (() => {
+  const canvas = document.getElementById('fx');
+  const ctx = canvas.getContext('2d');
+  const COLORS = ['rgb(94,179,246)', 'rgb(51,144,236)', 'rgb(196,226,255)', 'rgb(234,244,255)'];
+  let W = 0, H = 0, dpr = 1;
+  let parts = [];
+  let raf = 0;
+  let mode = 'idle';
+  let t0 = 0;
+  let revealed = false;
+
+  function resize() {
+    W = window.innerWidth; H = window.innerHeight;
+    dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.max(1, Math.round(W * dpr));
+    canvas.height = Math.max(1, Math.round(H * dpr));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function samplePoint(r) {
+    const rad = 16;
+    for (let k = 0; k < 40; k++) {
+      const x = r.x + Math.random() * r.w;
+      const y = r.y + Math.random() * r.h;
+      const dx = Math.max(r.x + rad - x, 0, x - (r.x + r.w - rad));
+      const dy = Math.max(r.y + rad - y, 0, y - (r.y + r.h - rad));
+      if (dx * dx + dy * dy <= rad * rad) return { x, y };
+    }
+    return { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+  }
+
+  function dot(x, y, radius, color, alpha) {
+    if (alpha <= 0.01) return;
+    if (x < -20 || y < -20 || x > W + 20 || y > H + 20) return;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, 6.2831853);
+    ctx.fill();
+  }
+
+  function count(r) {
+    return Math.round(Math.max(380, Math.min(900, r.w * r.h / 60)));
+  }
+
+  function intro(pr) {
+    cancelAnimationFrame(raf);
+    resize();
+    const n = count(pr);
+    parts = [];
+    for (let i = 0; i < n; i++) {
+      const p = samplePoint(pr);
+      parts.push({
+        tx: p.x, ty: p.y,
+        sx: Math.random() * W, sy: Math.random() * H,   // butun ekrandan
+        delay: Math.random() * 140,
+        dur: 340 + Math.random() * 170,
+        r: 1 + Math.random() * 1.7,
+        color: COLORS[(Math.random() * COLORS.length) | 0],
+        wob: (Math.random() - 0.5) * 34
+      });
+    }
+    mode = 'intro';
+    t0 = performance.now();
+    revealed = false;
+    panel.style.opacity = '0';
+    loop();
+  }
+
+  function outro(pr) {
+    cancelAnimationFrame(raf);
+    resize();
+    const n = count(pr);
+    const cx = pr.x + pr.w / 2, cy = pr.y + pr.h / 2;
+    parts = [];
+    for (let i = 0; i < n; i++) {
+      const p = samplePoint(pr);
+      const ang = Math.atan2(p.y - cy, p.x - cx) + (Math.random() - 0.5) * 1.6;
+      const speed = 260 + Math.random() * 900;
+      parts.push({
+        x: p.x, y: p.y,
+        vx: Math.cos(ang) * speed,
+        vy: Math.sin(ang) * speed,
+        delay: Math.random() * 90,
+        dur: 430 + Math.random() * 280,
+        r: 1 + Math.random() * 1.7,
+        color: COLORS[(Math.random() * COLORS.length) | 0]
+      });
+    }
+    mode = 'outro';
+    t0 = performance.now();
+    panel.style.opacity = '0';
+    loop();
+  }
+
+  function loop() {
+    const now = performance.now();
+    ctx.clearRect(0, 0, W, H);
+    let done = true;
+
+    if (mode === 'intro') {
+      for (const p of parts) {
+        const t = (now - t0 - p.delay) / p.dur;
+        if (t < 0) { done = false; continue; }
+        if (t < 1) done = false;
+        const tt = Math.max(0, Math.min(1, t));
+        const e = 1 - Math.pow(1 - tt, 3);
+        const x = p.sx + (p.tx - p.sx) * e;
+        const y = p.sy + (p.ty - p.sy) * e + Math.sin(tt * Math.PI) * p.wob;
+        const alpha = tt < 0.8 ? Math.min(1, tt * 2) * 0.85 : (1 - tt) / 0.2 * 0.85;
+        dot(x, y, p.r, p.color, alpha);
+      }
+      if (!revealed && now - t0 >= 330) {
+        revealed = true;
+        panel.style.opacity = '1';
+      }
+    } else if (mode === 'outro') {
+      for (const p of parts) {
+        const t = (now - t0 - p.delay) / p.dur;
+        if (t < 0) { done = false; continue; }
+        if (t >= 1) continue;
+        done = false;
+        const secs = (t * p.dur) / 1000;
+        const x = p.x + p.vx * secs;
+        const y = p.y + p.vy * secs;
+        const alpha = (1 - t) * 0.9;
+        dot(x, y, p.r, p.color, alpha);
+      }
+    }
+
+    if (done) {
+      ctx.clearRect(0, 0, W, H);
+      mode = 'idle';
+      raf = 0;
+      if (window.__fxDone) { const cb = window.__fxDone; window.__fxDone = null; cb(); }
+      return;
+    }
+    raf = requestAnimationFrame(loop);
+  }
+
+  return { intro, outro, resize };
+})();
 
 const ANIM_CACHE = new Map();
 function animData(name) {
@@ -23,10 +168,9 @@ function makeLottie(el, name, loop = true, autoplay = true) {
 }
 
 // Telegram'ning haqiqiy Lottie animatsiyalari
-makeLottie($('micAnim'), 'voice_outlined2.json', false, true); // idle: bir marta ijro bo'lib tinadi
-const waveLive = makeLottie($('waveAnim'), 'voice_mini.json', true, false); // jonli to'lqin
+makeLottie($('micAnim'), 'voice_outlined2.json', false, true);
+const waveLive = makeLottie($('waveAnim'), 'voice_mini.json', true, false);
 const sendIn = makeLottie($('sendAnim'), 'transcribe_in.json', false, false);
-let sendOut = null;
 
 let audioCtx = null, stream = null, source = null, processor = null;
 let listening = false, engineReady = false;
@@ -40,11 +184,11 @@ const LANG_LABELS = {
 const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const playOnce = anim => { if (anim) { anim.goToAndStop(0, true); anim.play(); } };
 
-// Balandlikni oynadan mustaqil o'lchash: yashirin mirror editor bilan bir xil uslubda.
+// Balandlikni oynadan mustaqil o'lchash (yashirin mirror editor bilan bir xil uslubda).
 const mirror = document.createElement('div');
 mirror.className = 'editor mirror';
 document.body.appendChild(mirror);
-const CHROME = 70; // panel margin/border + top-row + input margin/border
+const CHROME = 70;
 let lastSentHeight = 0;
 
 function measureHeight() {
@@ -91,11 +235,6 @@ function wordsText(arr) {
     out += (out && !w.join ? ' ' : '') + t;
   }
   return out.trim();
-}
-
-function showMicAnim(name, loop) {
-  if (!listening) return;
-  makeLottie($('micAnim'), name, loop, true);
 }
 
 async function acquireStream(micId) {
@@ -148,8 +287,8 @@ async function startListening() {
     const data = e.inputBuffer.getChannelData(0);
     for (let i = 0; i < data.length; i++) { const v = Math.abs(data[i]); if (v > peak) peak = v; }
     blocks++;
-    if (blocks % 25 === 0) {
-      ipcRenderer.send('debug', 'pcm blocks=' + blocks + ' ready=' + engineReady + ' peak=' + peak.toFixed(4) + ' sr=' + audioCtx.sampleRate);
+    if (blocks % 40 === 0) {
+      ipcRenderer.send('debug', 'pcm blocks=' + blocks + ' ready=' + engineReady + ' peak=' + peak.toFixed(4));
       peak = 0;
     }
     if (!engineReady) return;
@@ -162,7 +301,7 @@ async function startListening() {
   listening = true;
   engineReady = false;
   panel.classList.add('listening');
-  makeLottie($('micAnim'), 'transcribe_loading.json', true, true); // engine tayyor bo'lguncha kutish
+  makeLottie($('micAnim'), 'transcribe_loading.json', true, true);
   clearTimeout(startListening.slowTimer);
   startListening.slowTimer = setTimeout(() => {
     if (listening && !engineReady) makeLottie($('micAnim'), 'transcribe.json', true, true);
@@ -178,6 +317,7 @@ function stopListening() {
   engineReady = false;
   panel.classList.remove('listening');
   waveLive.stop();
+  clearTimeout(startListening.slowTimer);
   ipcRenderer.send('stop');
   try { processor.disconnect(); source.disconnect(); } catch {}
   try { stream.getTracks().forEach(t => t.stop()); } catch {}
@@ -186,10 +326,24 @@ function stopListening() {
   renderLive();
 }
 
-ipcRenderer.on('resized', () => autoSize());
-ipcRenderer.on('deactivated', () => stopListening());
-ipcRenderer.on('activated', () => {
-  // Har chaqirilganda panel toza holatda: bo'sh maydon, minimal balandlik, idle animatsiya.
+function placePanelDom(pr) {
+  panel.style.position = 'fixed';
+  panel.style.margin = '0';
+  panel.style.left = pr.x + 'px';
+  panel.style.top = pr.y + 'px';
+  panel.style.width = pr.w + 'px';
+  panel.style.height = pr.h + 'px';
+}
+function resetPanelDom() {
+  panel.style.position = '';
+  panel.style.margin = '';
+  panel.style.left = '';
+  panel.style.top = '';
+  panel.style.width = '';
+  panel.style.height = '';
+}
+
+function resetPanelState() {
   if (listening) stopListening();
   editor.textContent = '';
   committed = ''; partial = ''; prevLiveCount = 0; lastRender = '';
@@ -197,16 +351,51 @@ ipcRenderer.on('activated', () => {
   panel.classList.remove('denied');
   makeLottie($('micAnim'), 'voice_outlined2.json', false, true);
   lastSentHeight = 0;
+}
+
+ipcRenderer.on('resized', () => autoSize());
+
+ipcRenderer.on('fx-intro', (e, ctx) => {
+  resetPanelState();
+  placePanelDom(ctx.panel);
+  window.__fxDone = () => { ipcRenderer.send('fx-intro-done'); };
+  fx.intro(ctx.panel);
+});
+
+ipcRenderer.on('fx-intro-end', () => {
+  resetPanelDom();
+  lastSentHeight = 0;
   autoSize();
 });
+
+ipcRenderer.on('fx-outro', (e, ctx) => {
+  if (listening) stopListening();
+  placePanelDom(ctx.panel);
+  panel.style.opacity = '0';
+  window.__fxDone = () => { ipcRenderer.send('fx-outro-done'); };
+  fx.outro(ctx.panel);
+});
+
+ipcRenderer.on('fx-outro-end', () => {
+  resetPanelDom();
+});
+
+let closing = false;
+function requestClose() {
+  if (closing) return;
+  closing = true;
+  setMenu(false);
+  stopListening();
+  ipcRenderer.send('request-close');
+  setTimeout(() => { closing = false; }, 900);
+}
 
 ipcRenderer.on('engine', (e, msg) => {
   if (msg.type === 'ready') {
     engineReady = true;
     clearTimeout(startListening.slowTimer);
-    if (listening) makeLottie($('micAnim'), 'voice_to_text.json', true, true); // jonli nutq→matn animatsiyasi
+    if (listening) makeLottie($('micAnim'), 'voice_to_text.json', true, true);
   } else if (msg.type === 'events' && Array.isArray(msg.data)) {
-    ipcRenderer.send('debug', 'events: ' + msg.data.map(x => x.type).join(','));
     for (const ev of msg.data) {
       if (ev.type === 'commit') {
         const t = wordsText(ev.words);
@@ -303,9 +492,9 @@ $('trashBtn').addEventListener('click', () => {
   setMenu(false);
   autoSize();
 });
-$('closeBtn').addEventListener('click', () => { stopListening(); setMenu(false); ipcRenderer.send('hide'); });
+$('closeBtn').addEventListener('click', () => requestClose());
 window.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { stopListening(); setMenu(false); ipcRenderer.send('hide'); }
+  if (e.key === 'Escape') { if (menu.classList.contains('open')) { setMenu(false); return; } requestClose(); }
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
     stopListening();
     const text = editor.textContent.trim();

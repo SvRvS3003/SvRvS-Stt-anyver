@@ -1,7 +1,8 @@
 // language: C++, file: win_target.cpp, target: Windows 11, MSVC
-// Alt+Q paytida fokus oynasi, kiritish kursori (caret) va sichqoncha joyini saqlash;
-// Send paytida aynan o'sha maydonning kursoriga Ctrl+V yuborish.
+// Alt+Q: fokus oynasi, matn kursori (caret) va sichqoncha joyini olish; Send: o'sha kursor joyiga Ctrl+V.
 #include <windows.h>
+#include <uiautomation.h>
+#include <ole2.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -34,21 +35,76 @@ static void SendCtrlV() {
     SendInput(4, in, sizeof(INPUT));
 }
 
+// UI Automation TextPattern: WinUI/brauzer/Office kabi ilovalarda ham matn kursori to'rtburchagini beradi.
+static bool CaretFromUia(HWND focus, HWND top, LONG* outX, LONG* outY, LONG* outH) {
+    IUIAutomation* uia = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_IUIAutomation, (void**)&uia)) || !uia) return false;
+    bool ok = false;
+    IUIAutomationElement* el = nullptr;
+    HRESULT hr = uia->GetFocusedElement(&el);
+    if ((FAILED(hr) || !el) && focus) hr = uia->ElementFromHandle(focus, &el);
+    if ((FAILED(hr) || !el) && top) hr = uia->ElementFromHandle(top, &el);
+    if (el) {
+        IUIAutomationTextPattern* tp = nullptr;
+        IUnknown* pat = nullptr;
+        if (SUCCEEDED(el->GetCurrentPattern(UIA_TextPatternId, &pat)) && pat) {
+            if (SUCCEEDED(pat->QueryInterface(IID_IUIAutomationTextPattern, (void**)&tp)) && tp) {
+                IUIAutomationTextRangeArray* arr = nullptr;
+                if (SUCCEEDED(tp->GetSelection(&arr)) && arr) {
+                    int len = 0;
+                    arr->get_Length(&len);
+                    if (len > 0) {
+                        IUIAutomationTextRange* r = nullptr;
+                        if (SUCCEEDED(arr->GetElement(0, &r)) && r) {
+                            SAFEARRAY* sa = nullptr;
+                            if (SUCCEEDED(r->GetBoundingRectangles(&sa)) && sa) {
+                                LONG lb = 0, ub = -1;
+                                SafeArrayGetLBound(sa, 1, &lb);
+                                SafeArrayGetUBound(sa, 1, &ub);
+                                if (ub - lb + 1 >= 4) {
+                                    double* d = nullptr;
+                                    if (SUCCEEDED(SafeArrayAccessData(sa, (void**)&d)) && d) {
+                                        *outX = (LONG)d[0];
+                                        *outY = (LONG)d[1];
+                                        *outH = d[3] > 0 ? (LONG)d[3] : 18;
+                                        ok = true;
+                                        SafeArrayUnaccessData(sa);
+                                    }
+                                }
+                                SafeArrayDestroy(sa);
+                            }
+                            r->Release();
+                        }
+                    }
+                    arr->Release();
+                }
+                tp->Release();
+            }
+            pat->Release();
+        }
+        el->Release();
+    }
+    uia->Release();
+    return ok;
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
     if (!strcmp(argv[1], "capture")) {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         HWND top = GetForegroundWindow();
         DWORD pid = 0;
         DWORD tid = GetWindowThreadProcessId(top, &pid);
         HWND focus = top;
-        LONG caretTop = 0, caretLeft = 0, caretBottom = 0;
+        LONG caretLeft = 0, caretTop = 0, caretBottom = 0;
         bool hasCaret = false;
 
         GUITHREADINFO gti = {};
         gti.cbSize = sizeof(gti);
         if (GetGUIThreadInfo(tid, &gti) && gti.hwndFocus) focus = gti.hwndFocus;
 
-        // Fokus maydoni boshqa threadda bo'lishi mumkin (Notepad, brauzerlar) - o'sha threaddan o'qiymiz.
+        // 1) Fokus threadining rcCaret (Win32, brauzer, Electron, Office).
         DWORD focusPid = 0;
         DWORD focusTid = GetWindowThreadProcessId(focus, &focusPid);
         GUITHREADINFO gti2 = {};
@@ -61,7 +117,17 @@ int main(int argc, char** argv) {
             caretBottom = pt.y + (gti2.rcCaret.bottom - gti2.rcCaret.top);
             hasCaret = true;
         }
-        // Zaxira: WinUI/UWP ilovalarda rcCaret bo'sh bo'lsa, GetCaretPos ni sinaymiz.
+        // 2) UI Automation TextPattern (WinUI Notepad, UWP, brauzerlar).
+        if (!hasCaret) {
+            LONG ux = 0, uy = 0, uh = 0;
+            if (CaretFromUia(focus, top, &ux, &uy, &uh)) {
+                caretLeft = ux;
+                caretTop = uy;
+                caretBottom = uy + uh;
+                hasCaret = true;
+            }
+        }
+        // 3) Zaxira: GetCaretPos.
         if (!hasCaret && focusTid) {
             if (AttachThreadInput(GetCurrentThreadId(), focusTid, TRUE)) {
                 POINT cp = { 0, 0 };
@@ -75,6 +141,7 @@ int main(int argc, char** argv) {
                 AttachThreadInput(GetCurrentThreadId(), focusTid, FALSE);
             }
         }
+
         POINT mouse = { 0, 0 };
         GetCursorPos(&mouse);
         // top focus mouseX mouseY caretLeft caretTop caretBottom
@@ -82,14 +149,15 @@ int main(int argc, char** argv) {
                (unsigned long long)(uintptr_t)top,
                (unsigned long long)(uintptr_t)focus,
                mouse.x, mouse.y, caretLeft, caretTop, hasCaret ? caretBottom : 0);
+        CoUninitialize();
         return 0;
     }
     if (!strcmp(argv[1], "paste") && argc >= 7) {
         HWND top = (HWND)(uintptr_t)_strtoui64(argv[2], nullptr, 10);
         HWND focus = (HWND)(uintptr_t)_strtoui64(argv[3], nullptr, 10);
-        BOOL hasCaret = atoi(argv[4]) || atoi(argv[5]);
         LONG cx = (LONG)atol(argv[4]);
         LONG cy = (LONG)atol(argv[5]);
+        BOOL hasCaret = (cx || cy);
         FILE* f = nullptr;
         if (fopen_s(&f, argv[6], "rb") != 0 || !f) return 3;
         fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
@@ -107,7 +175,7 @@ int main(int argc, char** argv) {
             SetForegroundWindow(top);
         }
         if (focus && IsWindow(focus)) SetFocus(focus);
-        if (hasCaret) {
+        if (hasCaret && focus) {
             POINT origin = { 0, 0 };
             ClientToScreen(focus, &origin);
             SetCaretPos(cx - origin.x, cy - origin.y);

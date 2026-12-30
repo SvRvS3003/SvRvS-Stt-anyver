@@ -1,5 +1,6 @@
 // language: JavaScript (Electron main), file: main.js, target: Windows 11
-// Alt+Q: kursor tepasida ixcham Telegram diktant paneli; Send — kursor turgan joyga Ctrl+V.
+// Alt+Q: kursor tepasida ixcham Telegram diktant paneli. Ochilish/yopilishda oyna butun ekranga
+// kengayib, nuqtalar butun ekrandan yig'iladi/sochiladi (fx-intro / fx-outro), so'ng panel holatiga qaytadi.
 const { app, BrowserWindow, globalShortcut, ipcMain, clipboard, screen, session } = require('electron');
 const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
@@ -14,8 +15,9 @@ const DEBUG = !!process.env.STT_DEBUG;
 const MIN_H = 118;
 const MAX_H = 300;
 const WIDTH = 470;
-const GAP_CM = 3;              // kursor bilan panel orasidagi masofa (sm)
+const GAP_CM = 1;
 const CM_PX = 37.795;
+const PANEL_INSET = 5; // .tg-panel margin (oyna va panel orasidagi farq)
 
 function gapPx() {
   const factor = screen.getPrimaryDisplay().scaleFactor || 1;
@@ -34,10 +36,11 @@ const LANG_MODELS = {
 let win = null;
 let engine = null;
 let targetInfo = { top: '0', focus: '0', mx: 0, my: 0, cx: 0, cy: 0 };
-let anchor = { x: 600, y: 400, gap: 113, growUp: true };
+let anchor = { x: 600, y: 400, gap: 38, growUp: true };
 let ready = false;
 let menuOpen = false;
 let lastHeight = MIN_H;
+let fxActive = false;
 
 function debugLog() {
   if (DEBUG) console.log('[dbg]', ...arguments);
@@ -61,23 +64,18 @@ function captureForeground() {
 
 function makeAnchor(info) {
   const gap = gapPx();
-  if (info.cx || info.cy) {
-    return { x: info.cx, y: info.cy, gap, growUp: true };
-  }
-  if (info.mx || info.my) {
-    return { x: info.mx, y: info.my, gap, growUp: true };
-  }
+  if (info.cx || info.cy) return { x: info.cx, y: info.cy, gap, growUp: true };
+  if (info.mx || info.my) return { x: info.mx, y: info.my, gap, growUp: true };
   const area = screen.getPrimaryDisplay().workArea;
   return { x: area.x + Math.round(area.width / 2), y: area.y + Math.round(area.height / 2), gap, growUp: true };
 }
 
-// Panel kursordan 3 sm masofada: yuqorida joy bo'lsa tepada (yuqoriga o'sadi),
-// tepada joy bo'lmasa pastda (pastga o'sadi). Har doim ekran ish maydoni ichida qoladi.
-function placePanel() {
-  if (!win || win.isDestroyed()) return;
-  const h = Math.max(MIN_H, Math.min(MAX_H, Math.round(lastHeight)));
+// Kursor tepasida 1 sm: yuqorida joy bo'lsa tepada (yuqoriga o'sadi), aks holda pastda.
+function panelGeometry(h) {
+  const hh = Math.max(MIN_H, Math.min(MAX_H, Math.round(h)));
   const w = WIDTH;
-  const area = screen.getDisplayMatching({ x: anchor.x, y: anchor.y, width: 1, height: 1 }).workArea;
+  const display = screen.getDisplayMatching({ x: anchor.x, y: anchor.y, width: 1, height: 1 });
+  const area = display.workArea;
   const gap = anchor.gap;
 
   let x = Math.round(anchor.x - w / 2);
@@ -86,21 +84,51 @@ function placePanel() {
   const spaceAbove = (anchor.y - gap) - area.y;
   const spaceBelow = (area.y + area.height) - (anchor.y + gap);
   let y;
-  if (spaceAbove >= h) {
+  if (spaceAbove >= hh) {
     anchor.growUp = true;
-    y = anchor.y - gap - h;
-  } else if (spaceBelow >= h) {
+    y = anchor.y - gap - hh;
+  } else if (spaceBelow >= hh) {
     anchor.growUp = false;
     y = anchor.y + gap;
   } else if (spaceAbove >= spaceBelow) {
     anchor.growUp = true;
-    y = Math.max(area.y, anchor.y - gap - h);
+    y = Math.max(area.y, anchor.y - gap - hh);
   } else {
     anchor.growUp = false;
-    y = Math.min(area.y + area.height - h, anchor.y + gap);
+    y = Math.min(area.y + area.height - hh, anchor.y + gap);
   }
-  y = Math.max(area.y, Math.min(area.y + area.height - h, y));
-  win.setBounds({ x, y, width: w, height: h });
+  y = Math.max(area.y, Math.min(area.y + area.height - hh, y));
+  return { x, y, w, h: hh, display };
+}
+
+function placePanel() {
+  if (!win || win.isDestroyed() || fxActive) return;
+  const g = panelGeometry(lastHeight);
+  win.setBounds({ x: g.x, y: g.y, width: g.w, height: g.h });
+}
+
+function fxContext() {
+  const g = panelGeometry(lastHeight);
+  const b = g.display.bounds;
+  return {
+    panel: { x: g.x + PANEL_INSET, y: g.y + PANEL_INSET, w: g.w - PANEL_INSET * 2, h: g.h - PANEL_INSET * 2 },
+    screen: { x: b.x, y: b.y, w: b.width, h: b.height }
+  };
+}
+
+function enterFx() {
+  const ctx = fxContext();
+  fxActive = true;
+  win.setIgnoreMouseEvents(true);
+  win.setBounds({ x: ctx.screen.x, y: ctx.screen.y, width: ctx.screen.w, height: ctx.screen.h });
+  return ctx;
+}
+
+function leaveFx() {
+  fxActive = false;
+  win.setIgnoreMouseEvents(false);
+  const g = panelGeometry(lastHeight);
+  win.setBounds({ x: g.x, y: g.y, width: g.w, height: g.h });
 }
 
 function stopEngine() {
@@ -158,8 +186,6 @@ function createWindow() {
     height: MIN_H,
     minWidth: 420,
     minHeight: MIN_H,
-    maxWidth: 640,
-    maxHeight: MAX_H,
     frame: false,
     transparent: true,
     alwaysOnTop: true,
@@ -168,9 +194,13 @@ function createWindow() {
     backgroundColor: '#00000000',
     webPreferences: { contextIsolation: false, nodeIntegration: true }
   });
+  win.webContents.on('console-message', (e, level, message, line, sourceId) => {
+    if (level >= 2) console.log('[renderer]', message, '(' + sourceId + ':' + line + ')');
+  });
+  win.webContents.on('did-fail-load', (e, code, desc) => console.log('[load-fail]', code, desc));
   if (process.env.STT_TEST_MIC) win.loadFile(path.join(ROOT, 'index.html'), { query: { testmic: '1' } });
   else win.loadFile(path.join(ROOT, 'index.html'));
-  win.on('closed', () => { win = null; stopEngine(); });
+  win.on('closed', () => { win = null; stopEngine(); win = null; fxActive = false; });
 }
 
 function openPanel() {
@@ -178,22 +208,26 @@ function openPanel() {
   anchor = makeAnchor(targetInfo);
   lastHeight = MIN_H;
   menuOpen = false;
-  placePanel();
-  // Fokusni olmasdan ko'rsatamiz: oldingi ilovadagi kursor o'z joyida qoladi.
+  debugLog('openPanel target=' + JSON.stringify(targetInfo) + ' anchor=' + JSON.stringify(anchor));
+  const ctx = enterFx();
   win.showInactive();
   win.setAlwaysOnTop(true, 'screen-saver');
-  win.webContents.send('activated', { targetInfo });
+  win.webContents.send('fx-intro', ctx);
+}
+
+function startOutro() {
+  if (!win || win.isDestroyed() || !win.isVisible() || fxActive) return;
+  const ctx = enterFx();
+  win.webContents.send('fx-outro', ctx);
+  setTimeout(() => {
+    if (fxActive && win && !win.isDestroyed()) { leaveFx(); win.hide(); stopEngine(); }
+  }, 1400);
 }
 
 function toggleWindow() {
   if (!win || win.isDestroyed()) createWindow();
-  if (win.isVisible()) {
-    win.webContents.send('deactivated');
-    win.hide();
-    stopEngine();
-  } else {
-    openPanel();
-  }
+  if (win.isVisible()) startOutro();
+  else openPanel();
 }
 
 const gotLock = app.requestSingleInstanceLock();
@@ -220,12 +254,25 @@ app.on('will-quit', () => {
 ipcMain.on('debug', (e, m) => debugLog(m));
 ipcMain.on('auto-size', (e, height) => {
   lastHeight = Math.max(MIN_H, Math.min(MAX_H, Math.round(height)));
-  if (!menuOpen) placePanel();
+  if (!menuOpen && !fxActive) placePanel();
 });
 ipcMain.on('menu-toggle', (e, open) => {
   menuOpen = !!open;
-  placePanel();
+  if (!fxActive) placePanel();
 });
+ipcMain.on('fx-intro-done', () => {
+  if (!win || win.isDestroyed()) return;
+  leaveFx();
+  win.webContents.send('fx-intro-end');
+});
+ipcMain.on('fx-outro-done', () => {
+  if (!win || win.isDestroyed()) return;
+  leaveFx();
+  win.hide();
+  stopEngine();
+  win.webContents.send('fx-outro-end');
+});
+ipcMain.on('request-close', () => startOutro());
 ipcMain.on('start', (e, lang) => startEngine(lang));
 ipcMain.on('stop', () => {
   if (engine && ready) { try { engine.stdin.end(); } catch {} }
@@ -235,7 +282,6 @@ ipcMain.on('pcm', (e, ab) => {
     try { engine.stdin.write(Buffer.from(ab)); } catch {}
   }
 });
-ipcMain.on('hide', () => { win.hide(); stopEngine(); });
 ipcMain.on('copy-only', (e, text) => clipboard.writeText(text));
 ipcMain.on('submit', (e, text) => {
   try { fs.writeFileSync(TMP_TEXT, text, 'utf8'); } catch { return; }
