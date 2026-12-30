@@ -179,15 +179,15 @@ function openPanel() {
   lastHeight = MIN_H;
   menuOpen = false;
   placePanel();
-  win.show();
-  win.focus();
+  // Fokusni olmasdan ko'rsatamiz: oldingi ilovadagi kursor o'z joyida qoladi.
+  win.showInactive();
+  win.setAlwaysOnTop(true, 'screen-saver');
   win.webContents.send('activated', { targetInfo });
 }
 
 function toggleWindow() {
   if (!win || win.isDestroyed()) createWindow();
-  const visible = win.isVisible();
-  if (visible && win.isFocused()) {
+  if (win.isVisible()) {
     win.webContents.send('deactivated');
     win.hide();
     stopEngine();
