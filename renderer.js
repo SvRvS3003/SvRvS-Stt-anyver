@@ -14,10 +14,10 @@ const fx = (() => {
   const canvas = document.getElementById('fx');
   const ctx = canvas.getContext('2d');
   const COLORS = ['rgb(94,179,246)', 'rgb(51,144,236)', 'rgb(196,226,255)', 'rgb(234,244,255)'];
-  const STIFF = 30;        // prujina tortish qattiqligi
-  const DAMP = 8;          // havo qarshiligi
-  const REVEAL_MS = 200;   // panel ochilish davomiyligi (nuqtalar so'nishi bilan sinxron)
-  const NEAR = 14;         // targetga "yetdi" chegarasi (px)
+  const STIFF = 44;        // prujina tortish qattiqligi
+  const DAMP = 13.2;       // havo qarshiligi (kritik: tebranish yo'q)
+  const REVEAL_MS = 150;   // panel ochilish davomiyligi (nuqtalar so'nishi bilan sinxron)
+  const NEAR = 5;          // targetga "yetdi" chegarasi (px)
   let W = 0, H = 0, dpr = 1;
   let parts = [];
   let raf = 0;
@@ -151,18 +151,12 @@ const fx = (() => {
         if (dx * dx + dy * dy <= near2) near++;
       }
       const nearRatio = near / parts.length;
-      if (!revealed && (nearRatio >= 0.97 || now - t0 >= 900)) {
-        revealed = true;
-        revealStart = now;
-      }
-      let alphaMul = 1;
-      if (revealed) {
-        const k = Math.min(1, (now - revealStart) / REVEAL_MS);
-        const smooth = k * k * (3 - 2 * k);
-        panel.style.opacity = smooth.toFixed(3);
-        alphaMul = 1 - smooth;
-        if (k >= 1) done = true;
-      }
+      // Panel nuqtalar yig'ilishi bilan birga, uzluksiz ko'rinadi (yig'ilib bo'lgach — to'liq).
+      const prog = Math.max(0, Math.min(1, (nearRatio - 0.5) / 0.45));
+      const smooth = prog * prog * (3 - 2 * prog);
+      panel.style.opacity = smooth.toFixed(3);
+      const alphaMul = 1 - smooth;
+      if (nearRatio >= 0.995 || now - t0 >= 900) done = true;
       for (const p of parts) {
         const local = p.age - p.delay;
         if (local < 0) continue;
@@ -404,8 +398,15 @@ function resetPanelDom() {
   panel.style.height = '';
 }
 
-ipcRenderer.on('fx-intro', (e, ctx) => {
+// Panel DOM'i oyna kengayishidan OLDIN ekran koordinatasiga qo'yiladi — sakrash/flicker yo'q.
+ipcRenderer.on('fx-intro-prepare', (e, ctx) => {
   resetPanelState();
+  panel.style.opacity = '0';
+  placePanelDom(ctx.panel);
+  ipcRenderer.send('fx-intro-prepared');
+});
+
+ipcRenderer.on('fx-intro', (e, ctx) => {
   placePanelDom(ctx.panel);
   fx.intro(ctx.panel, ctx.screen);
 });
@@ -415,6 +416,7 @@ ipcRenderer.on('fx-intro-end', () => {
   resetPanelDom();
   lastSentHeight = 0;
   autoSize();
+  ipcRenderer.send('fx-intro-acked');
   if ($('autoMic').checked && !listening) startListening();
 });
 
@@ -424,9 +426,15 @@ ipcRenderer.on('fx-abort', () => {
   panel.style.opacity = '0';
 });
 
-ipcRenderer.on('fx-outro', (e, ctx) => {
+ipcRenderer.on('fx-outro-prepare', (e, ctx) => {
   if (listening) stopListening();
   setMenu(false);
+  placePanelDom(ctx.panel);
+  panel.style.opacity = '0';
+  ipcRenderer.send('fx-outro-prepared');
+});
+
+ipcRenderer.on('fx-outro', (e, ctx) => {
   placePanelDom(ctx.panel);
   panel.style.opacity = '0';
   fx.outro(ctx.panel, ctx.screen);

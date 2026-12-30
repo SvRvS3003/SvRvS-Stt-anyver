@@ -213,6 +213,8 @@ function clearFxTimer() {
   clearTimeout(fxTimer); fxTimer = null;
 }
 
+// Panel DOM'i oynani kengaytirishdan OLDIN ekran koordinatasiga joylashtiriladi —
+// oyna kengayganda panel aynan o'z joyida, sakrash/flicker'siz paydo bo'ladi.
 function openPanel() {
   if (phase === 'intro' || phase === 'open') return;
   if (!win || win.isDestroyed()) createWindow();
@@ -227,21 +229,31 @@ function openPanel() {
   phase = 'intro';
   debugLog('openPanel target=' + JSON.stringify(targetInfo) + ' anchor=' + JSON.stringify(anchor));
 
+  const ctx = fxContext();
+  win.webContents.send('fx-intro-prepare', ctx);
+  fxTimer = setTimeout(beginIntroFx, 400);
+}
+
+function beginIntroFx() {
+  if (phase !== 'intro') return;
+  clearFxTimer();
   const ctx = enterFx();
   win.showInactive();
   win.setAlwaysOnTop(true, 'screen-saver');
   win.webContents.send('fx-intro', ctx);
   debugLog('fx-intro ' + JSON.stringify(ctx.panel));
-
   // Renderer animatsiyasi to'xtab qolsa ham panel albatta chiqadi.
-  fxTimer = setTimeout(() => {
-    if (phase === 'intro') {
-      debugLog('fx zaxira -> reveal');
-      leaveFx();
-      phase = 'open';
-      win.webContents.send('fx-intro-end');
-    }
-  }, 1600);
+  fxTimer = setTimeout(sendIntroEnd, 1600);
+}
+
+function sendIntroEnd() {
+  if (phase !== 'intro') return;
+  clearFxTimer();
+  debugLog('fx-intro-end yuborildi');
+  phase = 'open';
+  win.webContents.send('fx-intro-end');
+  // Renderer panelni joyiga qo'ygach (ack) oyna panel o'lchamiga qaytadi.
+  fxTimer = setTimeout(() => { if (phase === 'open') leaveFx(); }, 250);
 }
 
 function finishOutro() {
@@ -259,6 +271,15 @@ function startOutro() {
   clearFxTimer();
   phase = 'outro';
   debugLog('startOutro');
+  // Avval panel DOM'i ekran koordinatasiga o'tadi, keyin oyna kengayadi.
+  const ctx = fxContext();
+  win.webContents.send('fx-outro-prepare', ctx);
+  fxTimer = setTimeout(beginOutroFx, 400);
+}
+
+function beginOutroFx() {
+  if (phase !== 'outro') return;
+  clearFxTimer();
   const ctx = enterFx();
   win.webContents.send('fx-outro', ctx);
   fxTimer = setTimeout(finishOutro, 1500);
@@ -320,14 +341,15 @@ ipcMain.on('menu-toggle', (e, open) => {
   menuOpen = !!open;
   placePanel();
 });
-ipcMain.on('fx-intro-done', () => {
-  if (phase !== 'intro') return;
+ipcMain.on('fx-intro-prepared', () => beginIntroFx());
+ipcMain.on('fx-intro-done', () => sendIntroEnd());
+ipcMain.on('fx-intro-acked', () => {
+  if (phase !== 'open') return;
   clearFxTimer();
-  debugLog('fx-intro-done');
+  debugLog('fx-intro-acked -> leaveFx');
   leaveFx();
-  phase = 'open';
-  win.webContents.send('fx-intro-end');
 });
+ipcMain.on('fx-outro-prepared', () => beginOutroFx());
 ipcMain.on('fx-outro-done', () => {
   if (phase !== 'outro') return;
   debugLog('fx-outro-done');
