@@ -204,6 +204,7 @@ function createWindow() {
 }
 
 function openPanel() {
+  if (fxActive) return;
   targetInfo = captureForeground();
   anchor = makeAnchor(targetInfo);
   lastHeight = MIN_H;
@@ -231,8 +232,13 @@ function startOutro() {
   }, 1400);
 }
 
+let lastToggle = 0;
 function toggleWindow() {
+  const now = Date.now();
+  if (now - lastToggle < 350) { debugLog('toggle debounce'); return; }
+  lastToggle = now;
   if (!win || win.isDestroyed()) createWindow();
+  debugLog('toggle visible=' + win.isVisible() + ' fxActive=' + fxActive);
   if (win.isVisible()) startOutro();
   else openPanel();
 }
@@ -269,6 +275,7 @@ ipcMain.on('menu-toggle', (e, open) => {
 });
 ipcMain.on('fx-intro-done', () => {
   if (!win || win.isDestroyed()) return;
+  debugLog('fx-intro-done -> leaveFx');
   leaveFx();
   win.webContents.send('fx-intro-end');
 });
