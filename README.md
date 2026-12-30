@@ -1,5 +1,7 @@
 # SvRvS Stt anyver
 
+![SvRvS Stt anyver panel](screenshots/panel.png)
+
 Telegram'ning ochiq manbali **TinyASR** dvigateliga asoslangan mustaqil ovozli diktant paneli (Windows).
 `Alt+Q` bosilganda ekranda ixcham suv sariq-yashil panel chiqadi, gapirganda matn **real vaqtda**
 yoziladi, tahrirlanadi va `Send` bilan avval fokusda bo'lgan ilovaning o'sha kursor joyiga kiritiladi.
@@ -21,6 +23,14 @@ Muallif: **SvRvS** — https://github.com/SvRvS3003
 - Matn o'sganda panel avtomatik kattalashadi (118–300 px), scroll ko'rinmaydi
 - Sozlamalar: mikrofon tanlash, `Chaqirilganda mikrofon yoniq` toggle, nusxalash, tozalash, yopish
 - Matn maydonida diktant davomida ham tahrirlash mumkin — keyingi so'zlar tahrirdan keyin qo'shiladi
+
+## Ko'rinish
+
+![Sozlamalar menyusi](screenshots/menu.png)
+
+Ochilishda panel piksellaridan nuqtalar prujina bilan yig'iladi, yopilishda xuddi shu joydan sochilib ketadi:
+
+![Ochilish diffuziyasi](screenshots/fx.png)
 
 ## Talablar
 
