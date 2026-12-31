@@ -776,7 +776,9 @@ ipcRenderer.on('fx-outro', (e, ctx) => {
   placePanelDom(ctx.panel);
   panel.style.opacity = '0';
   fx.outro(ctx.panel, ctx.screen, ctx.img);
-  requestAnimationFrame(() => requestAnimationFrame(() => ipcRenderer.send('fx-outro-shown')));
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    ipcRenderer.send('fx-outro-shown');
+  }));
 });
 
 ipcRenderer.on('fx-outro-end', () => {

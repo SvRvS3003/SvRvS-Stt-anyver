@@ -57,6 +57,7 @@ let fxTimer = null;
 let introEndTimer = null;
 let menuExtra = 0;
 let moveTimer = null;
+let outroCaptureStarted = false;
 
 function debugLog() {
   const line = Array.from(arguments).join(' ');
@@ -474,12 +475,13 @@ function finishOutro() {
   if (win && !win.isDestroyed()) {
     win.setOpacity(0);
     win.setIgnoreMouseEvents(false);
-    win.hide();
     const g = panelGeometry(lastHeight);
     win.setBounds({ x: g.x, y: g.y, width: g.w, height: g.h });
+    win.hide();
   }
   stopEngine();
   phase = 'idle';
+  outroCaptureStarted = false;
   debugLog('outro tugadi');
 }
 
@@ -488,6 +490,8 @@ function startOutro() {
   if (!win || win.isDestroyed() || !win.isVisible()) { phase = 'idle'; return; }
   clearFxTimer();
   phase = 'outro';
+  outroCaptureStarted = false;
+  win.setOpacity(0);
   debugLog('startOutro');
 
   win.webContents.send('fx-outro-prepare');
@@ -514,6 +518,8 @@ function currentFxContext() {
 
 async function beginOutroFx() {
   if (phase !== 'outro' || !win) return;
+  if (outroCaptureStarted) return;
+  outroCaptureStarted = true;
   clearFxTimer();
   if (menuOpen) { menuOpen = false; menuExtra = 0; }
 
@@ -521,11 +527,9 @@ async function beginOutroFx() {
   win.setOpacity(0);
   win.setBounds({ x: g.x, y: g.y, width: g.w, height: g.h });
   win.webContents.send('panel-abs', null);
-  win.webContents.send('fx-outro-normal-ready');
 
   await new Promise(resolve => setTimeout(resolve, 40));
   if (phase !== 'outro' || win.isDestroyed()) return;
-  win.setOpacity(1);
 
   const ctx = currentFxContext();
   let img = null;
@@ -537,7 +541,6 @@ async function beginOutroFx() {
     if (!native.isEmpty()) img = native.toDataURL();
   } catch (err) { debugLog('outro capture xato: ' + err.message); }
   if (phase !== 'outro' || !win || win.isDestroyed()) return;
-  win.setOpacity(0);
   win.setIgnoreMouseEvents(true);
   win.setBounds({ x: ctx.screen.x, y: ctx.screen.y, width: ctx.screen.w, height: ctx.screen.h });
   win.webContents.send('fx-outro', img ? { ...ctx, img } : ctx);
@@ -614,15 +617,16 @@ ipcMain.on('fx-capture-ready', () => capturePanelIntro());
 ipcMain.on('fx-intro-shown', () => {
   if (phase === 'intro' && win && !win.isDestroyed()) win.setOpacity(1);
 });
-ipcMain.on('fx-outro-shown', () => {
-  if (phase === 'outro' && win && !win.isDestroyed()) win.setOpacity(1);
-});
 ipcMain.on('fx-intro-done', () => sendIntroEnd());
 ipcMain.on('fx-intro-acked', () => {
   if (phase !== 'open') return;
   clearFxTimer();
   debugLog('fx-intro-acked -> leaveFx');
   leaveFx();
+});
+ipcMain.on('fx-outro-shown', () => {
+  if (phase !== 'outro' || !win || win.isDestroyed()) return;
+  win.setOpacity(1);
 });
 ipcMain.on('fx-outro-prepared', () => beginOutroFx());
 ipcMain.on('fx-outro-ready', (e, height) => {
