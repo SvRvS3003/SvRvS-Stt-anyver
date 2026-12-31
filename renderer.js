@@ -765,6 +765,11 @@ ipcRenderer.on('fx-outro-prepare', () => {
   if (listening) stopListening();
   setMenu(false);
   panel.style.opacity = '1';
+  autoSize();
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const h = CHROME + (modelLoading ? 52 : measureHeight());
+    ipcRenderer.send('fx-outro-ready', h);
+  }));
 });
 
 ipcRenderer.on('fx-outro', (e, ctx) => {

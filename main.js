@@ -491,7 +491,12 @@ function startOutro() {
   debugLog('startOutro');
 
   win.webContents.send('fx-outro-prepare');
-  fxTimer = setTimeout(beginOutroFx, 90);
+  fxTimer = setTimeout(() => {
+    if (phase === 'outro' && win && !win.isDestroyed()) {
+      debugLog('fx-outro-ready timeout, fallback');
+      beginOutroFx();
+    }
+  }, 700);
 }
 
 function currentFxContext() {
@@ -510,7 +515,18 @@ function currentFxContext() {
 async function beginOutroFx() {
   if (phase !== 'outro' || !win) return;
   clearFxTimer();
-  if (menuOpen) { menuOpen = false; menuExtra = 0; placePanel(); }
+  if (menuOpen) { menuOpen = false; menuExtra = 0; }
+
+  const g = panelGeometry(lastHeight);
+  win.setOpacity(0);
+  win.setBounds({ x: g.x, y: g.y, width: g.w, height: g.h });
+  win.webContents.send('panel-abs', null);
+  win.webContents.send('fx-outro-normal-ready');
+
+  await new Promise(resolve => setTimeout(resolve, 40));
+  if (phase !== 'outro' || win.isDestroyed()) return;
+  win.setOpacity(1);
+
   const ctx = currentFxContext();
   let img = null;
   try {
@@ -609,6 +625,12 @@ ipcMain.on('fx-intro-acked', () => {
   leaveFx();
 });
 ipcMain.on('fx-outro-prepared', () => beginOutroFx());
+ipcMain.on('fx-outro-ready', (e, height) => {
+  if (phase !== 'outro') return;
+  const h = Math.max(MIN_H, Math.min(MAX_H, Math.round(Number(height) || lastHeight)));
+  lastHeight = h;
+  beginOutroFx();
+});
 ipcMain.on('fx-outro-done', () => {
   if (phase !== 'outro') return;
   debugLog('fx-outro-done');
