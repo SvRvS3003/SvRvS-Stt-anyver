@@ -330,7 +330,7 @@ const fx = (() => {
           const secs = (t * dur[i]) / 1000;
           const damp = Math.pow(0.985, (t * dur[i]) / 16.7);
           const px = sx[i] + svx[i] * secs * damp;
-          const py = sy[i] + svy[i] * secs * damp + 26 * t * t;
+          const py = sy[i] + svy[i] * secs * damp;
           const alpha = (1 - t) * 0.9 * a[i];
           if (alpha <= 0.01) continue;
           putPx(px, py, col[i], (alpha * 255) | 0);
@@ -347,7 +347,7 @@ const fx = (() => {
           const secs = (t * p.dur) / 1000;
           const damp = Math.pow(0.985, (t * p.dur) / 16.7);
           const x = p.x + p.vx * secs * damp;
-          const y = p.y + p.vy * secs * damp + 26 * t * t;
+          const y = p.y + p.vy * secs * damp;
           const alpha = (1 - t) * 0.9 * p.a;
           if (alpha <= 0.01) continue;
           if (pixelMode) putPx(x, y, p.color32, (alpha * 255) | 0);
@@ -487,12 +487,49 @@ function renderLive() {
   const liveHtml = words.map((w, i) => i < prevLiveCount
     ? esc(w)
     : '<span class="live-word">' + esc(w) + '</span>').join(' ');
+  const active = document.activeElement === editor;
+  const selection = active ? readEditorSelection() : null;
   editor.innerHTML = base + (base && liveHtml ? ' ' : '') +
     (liveHtml ? '<span class="live-line">' + liveHtml + '</span>' : '') +
     '<span class="caret"></span>';
+  if (selection) restoreEditorSelection(selection);
   prevLiveCount = words.length;
   editor.scrollTop = editor.scrollHeight;
   autoSize();
+}
+
+function readEditorSelection() {
+  const sel = window.getSelection();
+  if (!sel || !sel.rangeCount || !editor.contains(sel.anchorNode)) return null;
+  const range = sel.getRangeAt(0);
+  const offsetOf = (node, offset) => {
+    const before = document.createRange();
+    before.selectNodeContents(editor);
+    try { before.setEnd(node, offset); } catch { return 0; }
+    return before.toString().length;
+  };
+  return { start: offsetOf(range.startContainer, range.startOffset), end: offsetOf(range.endContainer, range.endOffset) };
+}
+
+function restoreEditorSelection(saved) {
+  const pointAt = target => {
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+    let node, seen = 0;
+    while ((node = walker.nextNode())) {
+      const end = seen + node.length;
+      if (target <= end) return [node, Math.max(0, target - seen)];
+      seen = end;
+    }
+    return [editor, editor.childNodes.length];
+  };
+  const [startNode, startOffset] = pointAt(saved.start);
+  const [endNode, endOffset] = pointAt(saved.end);
+  const range = document.createRange();
+  range.setStart(startNode, startOffset);
+  range.setEnd(endNode, endOffset);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
 }
 
 function wordsText(arr) {
@@ -734,6 +771,7 @@ ipcRenderer.on('fx-outro', (e, ctx) => {
   placePanelDom(ctx.panel);
   panel.style.opacity = '0';
   fx.outro(ctx.panel, ctx.screen, ctx.img);
+  requestAnimationFrame(() => requestAnimationFrame(() => ipcRenderer.send('fx-outro-shown')));
 });
 
 ipcRenderer.on('fx-outro-end', () => {
