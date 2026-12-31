@@ -446,7 +446,7 @@ let lastSentHeight = 0;
 
 function measureHeight() {
   mirror.style.width = editor.clientWidth + 'px';
-  mirror.innerHTML = editor.innerHTML;
+  mirror.textContent = editor.textContent || '';
   return Math.max(44, Math.ceil(mirror.offsetHeight));
 }
 function autoSize() {
@@ -473,8 +473,8 @@ function renderLive() {
   const key = committed + '|' + partial + '|' + listening;
   if (key === lastRender) return;
   lastRender = key;
+  const finalText = (committed + ' ' + partial).trim();
   if (!listening) {
-    const finalText = (committed + ' ' + partial).trim();
     if (editor.textContent !== finalText) editor.textContent = finalText;
     autoSize();
     return;
@@ -483,53 +483,15 @@ function renderLive() {
   const words = liveWords(committed, partial);
   const addComma = words.length && cBase && !ENDS_SENTENCE.test(cBase) &&
     COMMA_BEFORE.test(words[0]) && !ENDS_SOFT.test(cBase);
-  const base = cBase ? esc(cBase + (addComma ? ',' : '')) : '';
-  const liveHtml = words.map((w, i) => i < prevLiveCount
-    ? esc(w)
-    : '<span class="live-word">' + esc(w) + '</span>').join(' ');
-  const active = document.activeElement === editor;
-  const selection = active ? readEditorSelection() : null;
-  editor.innerHTML = base + (base && liveHtml ? ' ' : '') +
-    (liveHtml ? '<span class="live-line">' + liveHtml + '</span>' : '') +
-    '<span class="caret"></span>';
-  if (selection) restoreEditorSelection(selection);
+  const base = cBase ? cBase + (addComma ? ',' : '') : '';
+  const liveText = words.join(' ');
+  const nextText = (base + (base && liveText ? ' ' : '') + liveText).trim();
+  if (editor.textContent !== nextText) {
+    editor.textContent = nextText;
+  }
   prevLiveCount = words.length;
   editor.scrollTop = editor.scrollHeight;
   autoSize();
-}
-
-function readEditorSelection() {
-  const sel = window.getSelection();
-  if (!sel || !sel.rangeCount || !editor.contains(sel.anchorNode)) return null;
-  const range = sel.getRangeAt(0);
-  const offsetOf = (node, offset) => {
-    const before = document.createRange();
-    before.selectNodeContents(editor);
-    try { before.setEnd(node, offset); } catch { return 0; }
-    return before.toString().length;
-  };
-  return { start: offsetOf(range.startContainer, range.startOffset), end: offsetOf(range.endContainer, range.endOffset) };
-}
-
-function restoreEditorSelection(saved) {
-  const pointAt = target => {
-    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
-    let node, seen = 0;
-    while ((node = walker.nextNode())) {
-      const end = seen + node.length;
-      if (target <= end) return [node, Math.max(0, target - seen)];
-      seen = end;
-    }
-    return [editor, editor.childNodes.length];
-  };
-  const [startNode, startOffset] = pointAt(saved.start);
-  const [endNode, endOffset] = pointAt(saved.end);
-  const range = document.createRange();
-  range.setStart(startNode, startOffset);
-  range.setEnd(endNode, endOffset);
-  const sel = window.getSelection();
-  sel.removeAllRanges();
-  sel.addRange(range);
 }
 
 function wordsText(arr) {
