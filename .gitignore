@@ -5,3 +5,4 @@ core/*.lib
 *.log
 .send_text.txt
 animations/*.gz
+ovoz-agent/

@@ -393,6 +393,7 @@ const sendIn = makeLottie($('sendAnim'), 'transcribe_in.json', false, false);
 
 let audioCtx = null, stream = null, source = null, processor = null;
 let listening = false, engineReady = false;
+let modelLoading = false, modelError = false, pendingRestart = false;
 let committed = '', partial = '', prevLiveCount = 0, lastRender = '';
 
 let speechLevel = 0;
@@ -449,11 +450,23 @@ function measureHeight() {
   return Math.max(44, Math.ceil(mirror.offsetHeight));
 }
 function autoSize() {
-  const h = CHROME + measureHeight();
+  const h = CHROME + (modelLoading ? 52 : measureHeight());
   if (h !== lastSentHeight) {
     lastSentHeight = h;
     ipcRenderer.send('auto-size', h);
   }
+}
+
+function liveWords(base, raw) {
+  let words = raw.trim() ? raw.trim().split(/\s+/) : [];
+  if (!words.length || !base) return words;
+  const trimmed = base.replace(/\s+$/, '');
+  if (ENDS_SENTENCE.test(trimmed)) return words;
+  words[0] = lowerFirst(words[0]);
+  const last = words.length - 1;
+  words[last] = words[last].replace(/[.!?…]+$/, '');
+  if (!words[last]) words.pop();
+  return words;
 }
 
 function renderLive() {
@@ -466,8 +479,11 @@ function renderLive() {
     autoSize();
     return;
   }
-  const base = committed ? esc(committed) : '';
-  const words = partial.trim() ? partial.trim().split(/\s+/) : [];
+  const cBase = committed.replace(/\s+$/, '');
+  const words = liveWords(committed, partial);
+  const addComma = words.length && cBase && !ENDS_SENTENCE.test(cBase) &&
+    COMMA_BEFORE.test(words[0]) && !ENDS_SOFT.test(cBase);
+  const base = cBase ? esc(cBase + (addComma ? ',' : '')) : '';
   const liveHtml = words.map((w, i) => i < prevLiveCount
     ? esc(w)
     : '<span class="live-word">' + esc(w) + '</span>').join(' ');
@@ -487,6 +503,51 @@ function wordsText(arr) {
     out += (out && !w.join ? ' ' : '') + t;
   }
   return out.trim();
+}
+
+const KEEP_CASE = new Set([
+  'SvRvS', 'Telegram', 'TinyASR', 'Google', 'YouTube', 'Windows', 'Android', 'Linux', 'GitHub',
+  'Electron', 'Python', 'Yandex', 'OpenAI', 'ChatGPT', 'Alloh', "Qur'on", 'Navro\'z',
+  "O'zbekiston", "O'zbek", "O'zbekcha", "O'zbekistonning", 'Toshkent', 'Samarqand', 'Buxoro', 'Xiva',
+  'Nukus', 'Qarshi', 'Termiz', 'Andijon', 'Namangan', "Farg'ona", 'Jizzax', 'Guliston', 'Navoiy',
+  'Moskva', 'Rossiya', 'Украина', 'Киев', 'Москва', 'Россия', 'Русский', 'Узбекистан'
+]);
+
+const COMMA_BEFORE = /^(lekin|ammo|biroq|chunki|shuning uchun|shu sababli|shu bois|shuningdek|ya['’]ni|balki|garchi|vaholanki|albatta|darhaqiqat|afsuski|shukrki|aslida|qolaversa|bundan tashqari|shu bilan birga|menimcha|bizningcha|ehtimol|birinchidan|ikkinchidan|uchinchidan|aksincha|shunga qaramay|deb)(?=\s|$|[,.;:!?])/i;
+
+const ENDS_SENTENCE = /[.!?…]["»”')]?\s*$/;
+const ENDS_SOFT = /[,;:—–-]\s*$/;
+
+function lowerFirst(s) {
+  if (!s) return s;
+  const m = s.match(/^["«„'(]*\S+/);
+  const tok = m ? m[0].replace(/^["«„'(]+/, '') : '';
+  if (!tok) return s;
+  if (KEEP_CASE.has(tok)) return s;
+  if (/^[A-ZА-ЯЁ]{2,}/.test(tok)) return s;
+  if (tok.length <= 1) return s;
+  const c = s.charAt(0);
+  if (c !== c.toLowerCase()) return c.toLowerCase() + s.slice(1);
+  return s;
+}
+
+function smartContinue(base, add) {
+  base = (base || '').replace(/\s+$/, '');
+  add = (add || '').replace(/^\s+/, '');
+  if (!base) return add;
+  if (!add) return base;
+  add = lowerFirst(add);
+  const needComma = COMMA_BEFORE.test(add) && !ENDS_SOFT.test(base);
+  return base + (needComma ? ', ' : ' ') + add;
+}
+
+function joinCommit(base, add) {
+  base = (base || '').replace(/\s+$/, '');
+  add = (add || '').replace(/^\s+/, '');
+  if (!base) return add;
+  if (!add) return base;
+  if (ENDS_SENTENCE.test(base)) return base + ' ' + add;
+  return smartContinue(base, add);
 }
 
 async function acquireStream(micId) {
@@ -577,6 +638,8 @@ function stopListening() {
   listening = false;
   engineReady = false;
   speechLevel = 0;
+  pendingRestart = false;
+  hideModelLoad();
   panel.classList.remove('listening');
   waveLive.stop();
   clearTimeout(startListening.slowTimer);
@@ -592,9 +655,12 @@ function resetPanelState() {
   if (listening) stopListening();
   editor.textContent = '';
   committed = ''; partial = ''; prevLiveCount = 0; lastRender = '';
+  editedTail = '';
   editor.dataset.placeholder = 'Gapiring yoki matnni tahrirlang...';
   panel.classList.remove('denied');
   makeLottie($('micAnim'), 'voice_outlined2.json', false, true);
+  hideModelLoad();
+  pendingRestart = false;
   lastSentHeight = 0;
 }
 
@@ -684,6 +750,57 @@ function requestClose() {
   setTimeout(() => { closing = false; }, 900);
 }
 
+function showModelLoad(info) {
+  const extracting = info.phase === 'extract';
+  if (modelError) { modelError = false; panel.classList.remove('model-error'); }
+  modelLoading = true;
+  panel.classList.add('model-loading');
+  const file = info.file || '';
+  const idx = info.count ? ' (' + (info.index + 1) + '/' + info.count + ')' : '';
+  $('modelLoadText').textContent = (extracting ? 'Tayyorlanmoqda: ' : 'Yuklanmoqda: ') + file + idx;
+  const pct = Math.max(0, Math.min(100, info.percent || 0));
+  $('modelLoadPct').textContent = Math.round(pct) + '%';
+  $('modelLoadBar').style.width = pct.toFixed(1) + '%';
+  const r = (info.receivedMB || 0).toFixed(2), t = (info.totalMB || 0).toFixed(2);
+  $('modelLoadSub').textContent = t > 0 ? (r + ' / ' + t + ' MB') : (r + ' MB');
+  autoSize();
+}
+
+function hideModelLoad() {
+  if (!modelLoading && !modelError) return;
+  modelLoading = false;
+  modelError = false;
+  panel.classList.remove('model-loading', 'model-error');
+  autoSize();
+}
+
+function showModelError(msg) {
+  modelLoading = false;
+  modelError = true;
+  panel.classList.remove('model-loading');
+  panel.classList.add('model-error');
+  $('modelLoadText').textContent = 'Yuklab bo\'lmadi: ' + msg;
+  $('modelLoadPct').textContent = '0%';
+  $('modelLoadBar').style.width = '100%';
+  $('modelLoadSub').textContent = 'Internetni tekshirib, tilni qayta tanlang';
+  autoSize();
+}
+
+ipcRenderer.on('model-progress', (e, info) => showModelLoad(info));
+
+ipcRenderer.on('model-done', (e, d) => {
+  if (d && d.error) {
+    pendingRestart = false;
+    showModelError(d.error);
+    return;
+  }
+  hideModelLoad();
+  if (pendingRestart) {
+    pendingRestart = false;
+    if (!listening) startListening();
+  }
+});
+
 ipcRenderer.on('engine', (e, msg) => {
   if (msg.type === 'ready') {
     engineReady = true;
@@ -694,8 +811,8 @@ ipcRenderer.on('engine', (e, msg) => {
       if (ev.type === 'commit') {
         const t = wordsText(ev.words);
         if (t) {
-
-          if (!(editedTail && t === editedTail)) committed = (committed + ' ' + t).trim();
+          const dup = editedTail && t.toLowerCase() === editedTail.toLowerCase();
+          if (!dup) committed = joinCommit(committed, t);
           editedTail = '';
           partial = '';
           prevLiveCount = 0;
@@ -747,9 +864,13 @@ $('sendBtn').addEventListener('click', () => {
   ipcRenderer.send('submit', text);
 });
 langSelect.addEventListener('change', () => {
-  $('langLabel').textContent = LANG_LABELS[langSelect.value] || langSelect.value;
+  const lang = langSelect.value;
+  $('langLabel').textContent = LANG_LABELS[lang] || lang;
   $('langPill').classList.remove('open');
-  if (listening) { stopListening(); startListening(); }
+  const wasListening = listening;
+  if (wasListening) stopListening();
+  pendingRestart = wasListening;
+  ipcRenderer.send('prepare-lang', lang);
 });
 $('langPill').addEventListener('mousedown', () => $('langPill').classList.add('open'));
 $('langPill').addEventListener('mouseleave', () => $('langPill').classList.remove('open'));

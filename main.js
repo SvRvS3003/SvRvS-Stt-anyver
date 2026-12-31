@@ -2,6 +2,9 @@ const { app, BrowserWindow, globalShortcut, ipcMain, clipboard, screen, session 
 const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const https = require('https');
+const zlib = require('zlib');
+const { pipeline } = require('stream');
 
 const ROOT = __dirname;
 const CORE = path.join(ROOT, 'core');
@@ -31,9 +34,20 @@ const LANG_MODELS = {
   'uk': 'en-ru-uk.tzf'
 };
 
+const MODELS_BASE = 'https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/';
+const MODEL_GZ = {
+  'uz.tzf': 'uz.tzf.gz',
+  'en-ru-uk.tzf': 'en-ru-uk.tzf.gz',
+  'silero_vad.onnx': 'silero_vad.onnx.gz',
+  'tinypar.tpar': 'tinypar.tpar.gz',
+  'tinylid.bin': 'tinylid.bin.gz'
+};
+const REQUIRED_BASE = ['silero_vad.onnx', 'tinypar.tpar'];
+
 let phase = 'idle';
 let win = null;
 let engine = null;
+let startSeq = 0;
 let targetInfo = { top: '0', focus: '0', mx: 0, my: 0, cx: 0, cy: 0 };
 let anchor = { x: 600, y: 400, gap: 38, growUp: true };
 let ready = false;
@@ -161,12 +175,13 @@ function syncAnchorFromWindow() {
 }
 
 function stopEngine() {
-  if (engine) {
-    try { engine.stdin.end(); } catch {}
-    try { engine.kill(); } catch {}
-    engine = null;
-  }
+  const old = engine;
+  engine = null;
   ready = false;
+  if (old) {
+    try { old.stdin.end(); } catch {}
+    try { old.kill(); } catch {}
+  }
 }
 
 function startEngine(lang) {
@@ -178,12 +193,14 @@ function startEngine(lang) {
     path.join(MODELS, 'tinypar.tpar'),
     lang
   ];
-  engine = spawn(path.join(CORE, 'stt_stream.exe'), args, {
+  const child = spawn(path.join(CORE, 'stt_stream.exe'), args, {
     cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true
   });
-  engine.stdout.setEncoding('utf8');
+  engine = child;
+  child.stdout.setEncoding('utf8');
   let buf = '';
-  engine.stdout.on('data', chunk => {
+  child.stdout.on('data', chunk => {
+    if (engine !== child) return;
     buf += chunk;
     let idx;
     while ((idx = buf.indexOf('\n')) >= 0) {
@@ -196,17 +213,153 @@ function startEngine(lang) {
       if (win && !win.isDestroyed()) win.webContents.send('engine', msg);
     }
   });
-  engine.stderr.setEncoding('utf8');
-  engine.stderr.on('data', d => debugLog('tinyasr:', d.trim()));
-  engine.on('error', err => {
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', d => debugLog('tinyasr:', d.trim()));
+  child.on('error', err => {
+    if (engine !== child) return;
     debugLog('engine error:', err.message);
     ready = false;
     if (win && !win.isDestroyed()) win.webContents.send('engine', { type: 'closed', code: -1 });
   });
-  engine.on('exit', code => {
+  child.on('exit', code => {
+    if (engine !== child) return;
+    debugLog('engine exit code=' + code);
     ready = false;
     if (win && !win.isDestroyed()) win.webContents.send('engine', { type: 'closed', code });
   });
+}
+
+const modelJobs = new Map();
+
+function sendModelProgress(info) {
+  if (win && !win.isDestroyed()) win.webContents.send('model-progress', info);
+}
+
+function sendModelDone(lang, error) {
+  if (win && !win.isDestroyed()) win.webContents.send('model-done', { lang, error: error || null });
+}
+
+function fileOk(p) {
+  try { return fs.statSync(p).size > 0; } catch { return false; }
+}
+
+function downloadFile(url, dest, onProgress, redirects = 0) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { headers: { 'User-Agent': 'SvRvS-Stt-anyver' } }, res => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        if (redirects >= 6) return reject(new Error('juda ko\'p yo\'naltirish'));
+        const next = new URL(res.headers.location, url).toString();
+        return resolve(downloadFile(next, dest, onProgress, redirects + 1));
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error('HTTP ' + res.statusCode));
+      }
+      const total = parseInt(res.headers['content-length'] || '0', 10) || 0;
+      let received = 0, lastAt = 0;
+      res.on('data', chunk => {
+        received += chunk.length;
+        const now = Date.now();
+        if (now - lastAt >= 80) {
+          lastAt = now;
+          onProgress({ received, total });
+        }
+      });
+      pipeline(res, fs.createWriteStream(dest), err => {
+        if (err) return reject(err);
+        onProgress({ received, total: total || received });
+        resolve();
+      });
+    });
+    req.on('error', reject);
+    req.setTimeout(30000, () => req.destroy(new Error('tarmoq vaqti tugadi')));
+  });
+}
+
+function gzUncompressedSize(gzPath) {
+  try {
+    const fd = fs.openSync(gzPath, 'r');
+    const st = fs.fstatSync(fd);
+    let size = 0;
+    if (st.size >= 4) {
+      const b = Buffer.alloc(4);
+      fs.readSync(fd, b, 0, 4, st.size - 4);
+      size = b.readUInt32LE(0);
+    }
+    fs.closeSync(fd);
+    return size;
+  } catch { return 0; }
+}
+
+function extractGz(gzPath, dst, onProgress) {
+  return new Promise((resolve, reject) => {
+    const tmp = dst + '.part';
+    const total = gzUncompressedSize(gzPath);
+    let written = 0, lastAt = 0;
+    const gun = zlib.createGunzip();
+    gun.on('data', chunk => {
+      written += chunk.length;
+      const now = Date.now();
+      if (now - lastAt >= 80) {
+        lastAt = now;
+        onProgress({ received: written, total: total || written });
+      }
+    });
+    pipeline(fs.createReadStream(gzPath), gun, fs.createWriteStream(tmp), err => {
+      if (err) {
+        try { fs.unlinkSync(tmp); } catch {}
+        return reject(err);
+      }
+      onProgress({ received: written, total: total || written });
+      try {
+        try { fs.unlinkSync(dst); } catch {}
+        fs.renameSync(tmp, dst);
+      } catch (e) { return reject(e); }
+      resolve();
+    });
+  });
+}
+
+function ensureModels(lang) {
+  if (modelJobs.has(lang)) return modelJobs.get(lang);
+  const job = (async () => {
+    try { fs.mkdirSync(MODELS, { recursive: true }); } catch {}
+    const files = [LANG_MODELS[lang] || 'uz.tzf', ...REQUIRED_BASE];
+    for (let i = 0; i < files.length; i++) {
+      const name = files[i];
+      const dst = path.join(MODELS, name);
+      const gz = dst + '.gz';
+      if (fileOk(dst)) continue;
+      const base = { lang, file: name, index: i, count: files.length };
+      if (!fileOk(gz)) {
+        const url = MODELS_BASE + (MODEL_GZ[name] || (name + '.gz'));
+        debugLog('model yuklanmoqda: ' + url);
+        sendModelProgress({ ...base, phase: 'download', percent: 0, receivedMB: 0, totalMB: 0 });
+        await downloadFile(url, gz, p => {
+          sendModelProgress({
+            ...base, phase: 'download',
+            percent: p.total ? Math.min(100, p.received / p.total * 100) : 0,
+            receivedMB: p.received / 1048576, totalMB: p.total / 1048576
+          });
+        });
+        debugLog('model yuklandi: ' + name + ' ' + (fs.statSync(gz).size / 1048576).toFixed(2) + 'MB');
+      }
+      sendModelProgress({ ...base, phase: 'extract', percent: 0, receivedMB: 0, totalMB: 0 });
+      await extractGz(gz, dst, p => {
+        sendModelProgress({
+          ...base, phase: 'extract',
+          percent: p.total ? Math.min(100, p.received / p.total * 100) : 0,
+          receivedMB: p.received / 1048576, totalMB: p.total / 1048576
+        });
+      });
+      debugLog('model tayyor: ' + name);
+    }
+    return true;
+  })();
+  modelJobs.set(lang, job);
+  job.then(() => modelJobs.delete(lang), () => modelJobs.delete(lang));
+  return job;
 }
 
 function createWindow() {
@@ -458,8 +611,33 @@ ipcMain.on('fx-outro-done', () => {
   if (win && !win.isDestroyed()) win.webContents.send('fx-outro-end');
 });
 ipcMain.on('request-close', () => startOutro());
-ipcMain.on('start', (e, lang) => startEngine(lang));
+ipcMain.on('start', (e, lang) => {
+  const seq = ++startSeq;
+  ensureModels(lang).then(() => {
+    sendModelDone(lang, null);
+    if (seq !== startSeq) return;
+    startEngine(lang);
+  }).catch(err => {
+    const msg = (err && err.message) || String(err);
+    debugLog('model xatosi: ' + msg);
+    sendModelDone(lang, msg);
+    if (seq !== startSeq) return;
+    if (win && !win.isDestroyed()) win.webContents.send('engine', { type: 'closed', code: -2 });
+  });
+});
+ipcMain.on('prepare-lang', (e, lang) => {
+  const seq = ++startSeq;
+  ensureModels(lang).then(() => {
+    debugLog('til tayyor: ' + lang + ' seq=' + seq + '/' + startSeq);
+    sendModelDone(lang, null);
+  }).catch(err => {
+    const msg = (err && err.message) || String(err);
+    debugLog('til modeli xatosi: ' + lang + ' ' + msg);
+    sendModelDone(lang, msg);
+  });
+});
 ipcMain.on('stop', () => {
+  startSeq++;
   if (engine && ready) { try { engine.stdin.end(); } catch {} }
 });
 ipcMain.on('pcm', (e, ab) => {
